@@ -3,7 +3,8 @@ import L from 'leaflet';
 import { DrawingSegment, DrawingTool, TrackerInstance, Waypoint } from '../types';
 import {
   getSegmentEndpoints,
-  segmentsToWaypoints
+  haversineDistanceMeters,
+  sampleSegment
 } from '../services/gpxService';
 
 interface SimulationMapProps {
@@ -18,6 +19,8 @@ interface SimulationMapProps {
   drawingSegments?: DrawingSegment[];
   drawingSpacingMeters?: number;
   drawingColor?: string;
+  selectedSegmentId?: string | null;
+  onSelectSegment?: (segmentId: string) => void;
   onChangeDrawingSegments?: (segments: DrawingSegment[]) => void;
 }
 
@@ -45,12 +48,15 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
   drawingSegments = [],
   drawingSpacingMeters = 25,
   drawingColor = '#0070f3',
+  selectedSegmentId = null,
+  onSelectSegment,
   onChangeDrawingSegments
 }) => {
   const mapRef = useRef<L.Map | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const onClearFocusRef = useRef(onClearFocus);
   const onSelectTrackerRef = useRef(onSelectTracker);
+  const onSelectSegmentRef = useRef(onSelectSegment);
   const onChangeDrawingSegmentsRef = useRef(onChangeDrawingSegments);
   const prevFocusedIdRef = useRef<string | null | undefined>(null);
   const lastFollowedPointRef = useRef<string | null>(null);
@@ -65,6 +71,17 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
   const [snappedEndpoint, setSnappedEndpoint] = useState<Waypoint | null>(null);
 
   const liveDraftRef = useRef<DrawingSegment | null>(null);
+  const freehandPressRef = useRef<{
+    startPt: Waypoint;
+    startPx: L.Point;
+    hasDragged: boolean;
+  } | null>(null);
+  const rightPanRef = useRef<{
+    isPanning: boolean;
+    lastX: number;
+    lastY: number;
+  }>({ isPanning: false, lastX: 0, lastY: 0 });
+
   const isDrawingModeRef = useRef(isDrawingMode);
   const drawingToolRef = useRef(drawingTool);
   const drawingSegmentsRef = useRef(drawingSegments);
@@ -78,6 +95,10 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
   }, [onSelectTracker]);
 
   useEffect(() => {
+    onSelectSegmentRef.current = onSelectSegment;
+  }, [onSelectSegment]);
+
+  useEffect(() => {
     onChangeDrawingSegmentsRef.current = onChangeDrawingSegments;
   }, [onChangeDrawingSegments]);
 
@@ -89,6 +110,7 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
     drawingToolRef.current = drawingTool;
     if (!isDrawingMode || drawingTool === 'cursor') {
       liveDraftRef.current = null;
+      freehandPressRef.current = null;
       setLiveDraftSegment(null);
       setCursorWaypoint(null);
       setSnappedEndpoint(null);
@@ -99,7 +121,7 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
     drawingSegmentsRef.current = drawingSegments;
   }, [drawingSegments]);
 
-  // Helper: find nearest endpoint within SNAP_THRESHOLD_PX
+  // Helper: find nearest key-node / endpoint within SNAP_THRESHOLD_PX
   const findSnapEndpoint = (
     map: L.Map,
     latLng: L.LatLng,
@@ -192,7 +214,7 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
     };
   }, []);
 
-  // Isolate map panning/double-click zoom during active drawing tools
+  // Isolate left-button map panning/double-click zoom during active drawing tools
   useEffect(() => {
     const map = mapRef.current;
     const container = containerRef.current;
@@ -210,7 +232,66 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
     }
   }, [isDrawingMode, drawingTool]);
 
-  // Interactive Drawing Event Handlers
+  // Right-Click (PPM) Map Panning while in Drawing Mode
+  useEffect(() => {
+    const container = containerRef.current;
+    const map = mapRef.current;
+    if (!container || !map) return;
+
+    const handleContextMenu = (e: MouseEvent) => {
+      if (isDrawingModeRef.current) {
+        e.preventDefault();
+      }
+    };
+
+    const handleDomMouseDown = (e: MouseEvent) => {
+      if (!isDrawingModeRef.current) return;
+      if (e.button === 2) {
+        e.preventDefault();
+        rightPanRef.current = {
+          isPanning: true,
+          lastX: e.clientX,
+          lastY: e.clientY
+        };
+        container.style.cursor = 'grabbing';
+      }
+    };
+
+    const handleDomMouseMove = (e: MouseEvent) => {
+      if (!rightPanRef.current.isPanning || !mapRef.current) return;
+      const dx = e.clientX - rightPanRef.current.lastX;
+      const dy = e.clientY - rightPanRef.current.lastY;
+      rightPanRef.current.lastX = e.clientX;
+      rightPanRef.current.lastY = e.clientY;
+      if (dx !== 0 || dy !== 0) {
+        mapRef.current.panBy([-dx, -dy], { animate: false });
+      }
+    };
+
+    const handleDomMouseUp = (e: MouseEvent) => {
+      if (e.button === 2 && rightPanRef.current.isPanning) {
+        rightPanRef.current.isPanning = false;
+        container.style.cursor =
+          isDrawingModeRef.current && drawingToolRef.current !== 'cursor'
+            ? 'crosshair'
+            : '';
+      }
+    };
+
+    container.addEventListener('contextmenu', handleContextMenu);
+    container.addEventListener('mousedown', handleDomMouseDown);
+    window.addEventListener('mousemove', handleDomMouseMove);
+    window.addEventListener('mouseup', handleDomMouseUp);
+
+    return () => {
+      container.removeEventListener('contextmenu', handleContextMenu);
+      container.removeEventListener('mousedown', handleDomMouseDown);
+      window.removeEventListener('mousemove', handleDomMouseMove);
+      window.removeEventListener('mouseup', handleDomMouseUp);
+    };
+  }, []);
+
+  // Interactive Drawing Event Handlers (Click & Drag Freehand, Open Polyline, Center-Radius Ellipse)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -230,13 +311,11 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
       };
 
       if (tool === 'freehand') {
-        const draft: DrawingSegment = {
-          id: createSegmentId(),
-          type: 'freehand',
-          points: [startPt]
+        freehandPressRef.current = {
+          startPt,
+          startPx: map.latLngToContainerPoint(e.latlng),
+          hasDragged: false
         };
-        liveDraftRef.current = draft;
-        setLiveDraftSegment(draft);
       } else if (tool === 'ellipse') {
         const draft: DrawingSegment = {
           id: createSegmentId(),
@@ -244,12 +323,12 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
           center: startPt,
           radiusLatDeg: 0,
           radiusLonDeg: 0,
-          startAngleRad: 0
+          startAngleRad: 0,
+          densityFactor: 1
         };
         liveDraftRef.current = draft;
         setLiveDraftSegment(draft);
       } else if (tool === 'polyline') {
-        // Ignore the 2nd click of a double-click if it's almost identical to the last vertex
         const lastSeg = currentSegments[currentSegments.length - 1];
         if (lastSeg && lastSeg.type === 'polyline' && !lastSeg.isFinished) {
           const lastV = lastSeg.vertices[lastSeg.vertices.length - 1];
@@ -266,14 +345,17 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
               : seg
           );
           onChangeDrawingSegmentsRef.current?.(updated);
+          onSelectSegmentRef.current?.(lastSeg.id);
         } else {
           const newPoly: DrawingSegment = {
             id: createSegmentId(),
             type: 'polyline',
             vertices: [startPt],
-            isFinished: false
+            isFinished: false,
+            densityFactor: 1
           };
           onChangeDrawingSegmentsRef.current?.([...currentSegments, newPoly]);
+          onSelectSegmentRef.current?.(newPoly.id);
         }
       }
     };
@@ -293,6 +375,26 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
         ele: 75
       };
       setCursorWaypoint(activePt);
+
+      // Promote freehand press to continuous drag stroke once pointer moves >= 6px
+      const press = freehandPressRef.current;
+      if (tool === 'freehand' && press && !press.hasDragged) {
+        const curPx = map.latLngToContainerPoint(e.latlng);
+        if (press.startPx.distanceTo(curPx) >= 6) {
+          press.hasDragged = true;
+          const draft: DrawingSegment = {
+            id: createSegmentId(),
+            type: 'freehand',
+            points: [press.startPt, { lat: e.latlng.lat, lon: e.latlng.lng, ele: 75 }],
+            isFinished: true,
+            mode: 'drag',
+            densityFactor: 1
+          };
+          liveDraftRef.current = draft;
+          setLiveDraftSegment(draft);
+          return;
+        }
+      }
 
       const draft = liveDraftRef.current;
       if (!draft) return;
@@ -330,13 +432,67 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
       }
     };
 
-    const finishDragStroke = (endLatLng?: L.LatLng) => {
+    const finishInteraction = (endLatLng?: L.LatLng, button?: number) => {
+      if (button !== undefined && button !== 0) return;
+
+      // Handle freehand click (non-drag) point placement
+      const press = freehandPressRef.current;
+      if (press && !press.hasDragged) {
+        freehandPressRef.current = null;
+        const currentSegments = drawingSegmentsRef.current;
+        const lastSeg = currentSegments[currentSegments.length - 1];
+        const pt = press.startPt;
+
+        if (lastSeg && lastSeg.type === 'freehand' && !lastSeg.isFinished && lastSeg.mode === 'click') {
+          const lastP = lastSeg.points[lastSeg.points.length - 1];
+          if (lastP) {
+            const p1 = map.latLngToContainerPoint([lastP.lat, lastP.lon]);
+            const p2 = map.latLngToContainerPoint([pt.lat, pt.lon]);
+            if (p1.distanceTo(p2) < 3) {
+              return;
+            }
+          }
+          const updated = currentSegments.map((seg, i) =>
+            i === currentSegments.length - 1 && seg.type === 'freehand'
+              ? { ...seg, points: [...seg.points, pt] }
+              : seg
+          );
+          onChangeDrawingSegmentsRef.current?.(updated);
+          onSelectSegmentRef.current?.(lastSeg.id);
+        } else {
+          // If an earlier segment was still open, finish it cleanly before starting a new click-freehand line
+          const cleaned = currentSegments.map(seg =>
+            (seg.type === 'polyline' || seg.type === 'freehand') && !seg.isFinished
+              ? { ...seg, isFinished: true }
+              : seg
+          );
+          const newClickSeg: DrawingSegment = {
+            id: createSegmentId(),
+            type: 'freehand',
+            points: [pt],
+            isFinished: false,
+            mode: 'click',
+            densityFactor: 1
+          };
+          onChangeDrawingSegmentsRef.current?.([...cleaned, newClickSeg]);
+          onSelectSegmentRef.current?.(newClickSeg.id);
+        }
+        return;
+      }
+      freehandPressRef.current = null;
+
+      // Handle drag stroke / ellipse completion
       const draft = liveDraftRef.current;
       if (!draft) return;
       liveDraftRef.current = null;
       setLiveDraftSegment(null);
 
-      const currentSegments = drawingSegmentsRef.current;
+      const currentSegments = drawingSegmentsRef.current.map(seg =>
+        (seg.type === 'polyline' || seg.type === 'freehand') && !seg.isFinished
+          ? { ...seg, isFinished: true }
+          : seg
+      );
+
       if (draft.type === 'freehand') {
         let pts = draft.points;
         if (endLatLng) {
@@ -346,36 +502,39 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
           }
         }
         if (pts.length >= 2) {
-          onChangeDrawingSegmentsRef.current?.([...currentSegments, { ...draft, points: pts }]);
+          const committed: DrawingSegment = { ...draft, points: pts, isFinished: true, mode: 'drag' };
+          onChangeDrawingSegmentsRef.current?.([...currentSegments, committed]);
+          onSelectSegmentRef.current?.(committed.id);
         }
       } else if (draft.type === 'ellipse') {
         if (draft.radiusLatDeg > 0.00003 || draft.radiusLonDeg > 0.00003) {
           onChangeDrawingSegmentsRef.current?.([...currentSegments, draft]);
+          onSelectSegmentRef.current?.(draft.id);
         }
       }
     };
 
     const handleMouseUp = (e: L.LeafletMouseEvent) => {
       if (!isDrawingModeRef.current) return;
-      finishDragStroke(e.latlng);
+      finishInteraction(e.latlng, e.originalEvent.button);
     };
 
-    const handleWindowMouseUp = () => {
-      if (liveDraftRef.current) {
-        finishDragStroke();
+    const handleWindowMouseUp = (e: MouseEvent) => {
+      if (liveDraftRef.current || freehandPressRef.current) {
+        finishInteraction(undefined, e.button);
       }
     };
 
     const handleDblClick = () => {
       if (!isDrawingModeRef.current) return;
-      if (drawingToolRef.current !== 'polyline') return;
+      const tool = drawingToolRef.current;
+      if (tool !== 'polyline' && tool !== 'freehand') return;
 
       const currentSegments = drawingSegmentsRef.current;
       const lastSeg = currentSegments[currentSegments.length - 1];
-      if (lastSeg && lastSeg.type === 'polyline' && !lastSeg.isFinished) {
-        // Keep open polyline finished as-is
+      if (lastSeg && (lastSeg.type === 'polyline' || lastSeg.type === 'freehand') && !lastSeg.isFinished) {
         const updated = currentSegments.map((seg, i) =>
-          i === currentSegments.length - 1 && seg.type === 'polyline'
+          i === currentSegments.length - 1 && (seg.type === 'polyline' || seg.type === 'freehand')
             ? { ...seg, isFinished: true }
             : seg
         );
@@ -398,7 +557,7 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
     };
   }, []);
 
-  // Render Drawing Overlay: Preview line, clear GPX dots, endpoint snap anchors, and rubber-band line
+  // Render Drawing Overlay: Segment lines, uniform GPX dots, large key nodes, and snap highlights
   useEffect(() => {
     const group = drawingLayerGroupRef.current;
     if (!group) return;
@@ -410,37 +569,90 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
       ? [...drawingSegments, liveDraftSegment]
       : drawingSegments;
 
-    // 1. Continuous preview route line & clear GPX points
-    const gpxPoints = segmentsToWaypoints(effectiveSegments, drawingSpacingMeters);
-    if (gpxPoints.length >= 2) {
-      L.polyline(
-        gpxPoints.map(p => [p.lat, p.lon] as [number, number]),
-        {
-          color: drawingColor,
-          weight: 3.5,
-          opacity: 0.9,
-          interactive: false
-        }
-      ).addTo(group);
-    }
+    const anchors = getSegmentEndpoints(effectiveSegments);
 
-    // Distinct GPX sample points along the line
-    gpxPoints.forEach(pt => {
-      L.circleMarker([pt.lat, pt.lon], {
-        radius: 3.2,
-        color: drawingColor,
-        weight: 1.8,
-        fillColor: '#ffffff',
-        fillOpacity: 1,
-        interactive: false
-      }).addTo(group);
+    // Collect all key nodes (segment endpoints, junctions, polyline vertices, and click-freehand vertices)
+    const keyNodePoints: Waypoint[] = [];
+    const addKeyNode = (pt: Waypoint) => {
+      if (!keyNodePoints.some(k => haversineDistanceMeters(k, pt) < 0.8)) {
+        keyNodePoints.push(pt);
+      }
+    };
+
+    anchors.forEach(a => addKeyNode(a.point));
+    effectiveSegments.forEach(seg => {
+      if (seg.type === 'polyline') {
+        seg.vertices.forEach(addKeyNode);
+      } else if (seg.type === 'freehand' && seg.mode === 'click') {
+        seg.points.forEach(addKeyNode);
+      }
     });
 
-    // 2. Active rubber-band guide for unfinished open polyline
-    if (drawingTool === 'polyline' && cursorWaypoint) {
+    // 1. Render each segment independently so per-segment density & selection halo are clear
+    effectiveSegments.forEach(seg => {
+      const segPoints = sampleSegment(seg, drawingSpacingMeters);
+      const isSelected = seg.id === selectedSegmentId;
+
+      if (segPoints.length >= 2) {
+        const latLngs = segPoints.map(p => [p.lat, p.lon] as [number, number]);
+
+        if (isSelected) {
+          L.polyline(latLngs, {
+            color: '#0070f3',
+            weight: 8,
+            opacity: 0.25,
+            interactive: false
+          }).addTo(group);
+        }
+
+        const line = L.polyline(latLngs, {
+          color: drawingColor,
+          weight: isSelected ? 4 : 3,
+          opacity: 0.92,
+          interactive: drawingTool === 'cursor'
+        }).addTo(group);
+
+        if (drawingTool === 'cursor') {
+          line.on('click', (e) => {
+            L.DomEvent.stopPropagation(e);
+            onSelectSegmentRef.current?.(seg.id);
+          });
+        }
+      }
+
+      // Render intermediate GPX dots along this segment (skipping key nodes drawn larger below)
+      segPoints.forEach(pt => {
+        const isKeyNode = keyNodePoints.some(k => haversineDistanceMeters(k, pt) < 0.8);
+        if (isKeyNode) return;
+
+        L.circleMarker([pt.lat, pt.lon], {
+          radius: 3,
+          color: drawingColor,
+          weight: 1.6,
+          fillColor: '#ffffff',
+          fillOpacity: 1,
+          interactive: false
+        }).addTo(group);
+      });
+    });
+
+    // 2. Rubber-band dashed guide for unfinished open polyline or click-freehand segment
+    if ((drawingTool === 'polyline' || drawingTool === 'freehand') && cursorWaypoint) {
       const lastSeg = drawingSegments[drawingSegments.length - 1];
+      let lastVertex: Waypoint | null = null;
       if (lastSeg && lastSeg.type === 'polyline' && !lastSeg.isFinished && lastSeg.vertices.length >= 1) {
-        const lastVertex = lastSeg.vertices[lastSeg.vertices.length - 1];
+        lastVertex = lastSeg.vertices[lastSeg.vertices.length - 1];
+      } else if (
+        lastSeg &&
+        lastSeg.type === 'freehand' &&
+        !lastSeg.isFinished &&
+        lastSeg.mode === 'click' &&
+        lastSeg.points.length >= 1
+      ) {
+        lastVertex = lastSeg.points[lastSeg.points.length - 1];
+      }
+
+      if (lastVertex) {
         L.polyline(
           [
             [lastVertex.lat, lastVertex.lon],
@@ -486,19 +698,21 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
       }
     }
 
-    // 4. Endpoint anchor handles where new tools can snap and continue
-    const anchors = getSegmentEndpoints(effectiveSegments);
-    anchors.forEach(anchor => {
+    // 4. Render larger Key Nodes (endpoints, vertices, and joined multi-line junctions)
+    keyNodePoints.forEach(pt => {
+      const anchorMeta = anchors.find(a => haversineDistanceMeters(a.point, pt) < 0.8);
+      const isJunction = (anchorMeta?.connectionCount ?? 1) >= 2;
       const isSnapped =
         snappedEndpoint &&
-        Math.abs(snappedEndpoint.lat - anchor.point.lat) < 1e-9 &&
-        Math.abs(snappedEndpoint.lon - anchor.point.lon) < 1e-9;
+        haversineDistanceMeters(snappedEndpoint, pt) < 0.8;
 
-      L.circleMarker([anchor.point.lat, anchor.point.lon], {
-        radius: isSnapped ? 8.5 : 5.5,
+      const radius = isSnapped ? 9.5 : isJunction ? 7.5 : 5.8;
+
+      L.circleMarker([pt.lat, pt.lon], {
+        radius,
         color: isSnapped ? '#0070f3' : '#171717',
-        weight: isSnapped ? 3 : 2.2,
-        fillColor: isSnapped ? '#eff6ff' : '#ffffff',
+        weight: isSnapped ? 3 : isJunction ? 2.6 : 2.1,
+        fillColor: isSnapped ? '#eff6ff' : isJunction ? '#fde047' : '#ffffff',
         fillOpacity: 1,
         interactive: false
       }).addTo(group);
@@ -510,6 +724,7 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
     liveDraftSegment,
     drawingSpacingMeters,
     drawingColor,
+    selectedSegmentId,
     cursorWaypoint,
     snappedEndpoint
   ]);

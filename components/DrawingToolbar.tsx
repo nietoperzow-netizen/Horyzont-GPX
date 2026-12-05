@@ -8,9 +8,10 @@ import {
   Trash2,
   Check,
   X,
-  Magnet
+  Magnet,
+  RotateCcw
 } from 'lucide-react';
-import { DrawingTool } from '../types';
+import { DrawingSegment, DrawingTool } from '../types';
 
 interface DrawingToolbarProps {
   activeTool: DrawingTool;
@@ -26,6 +27,10 @@ interface DrawingToolbarProps {
   onClear: () => void;
   onSave: () => void;
   onClose: () => void;
+  segments: DrawingSegment[];
+  selectedSegmentId: string | null;
+  onSelectSegment: (segmentId: string) => void;
+  onChangeSegmentDensityFactor: (segmentId: string, factor: number) => void;
   ellipseDimensions: { widthMeters: number; heightMeters: number } | null;
   onUpdateEllipseDimensions?: (widthMeters: number, heightMeters: number) => void;
   labels: {
@@ -38,6 +43,8 @@ interface DrawingToolbarProps {
     btnSaveRoute: string;
     btnCloseDraw: string;
     labelGpxDensity: string;
+    labelSegmentDensity: string;
+    labelSegmentReset: string;
     labelDensitySpacing: string;
     labelEllipseWidth: string;
     labelEllipseLength: string;
@@ -59,6 +66,10 @@ const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
   onClear,
   onSave,
   onClose,
+  segments,
+  selectedSegmentId,
+  onSelectSegment,
+  onChangeSegmentDensityFactor,
   ellipseDimensions,
   onUpdateEllipseDimensions,
   labels
@@ -70,80 +81,145 @@ const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
     { id: 'ellipse', icon: <Circle className="w-4 h-4" />, title: labels.toolEllipse }
   ];
 
+  const activeSegment =
+    segments.find(s => s.id === selectedSegmentId) ||
+    (segments.length > 0 ? segments[segments.length - 1] : null);
+  const activeFactor = activeSegment?.densityFactor ?? 1;
+
   return (
     <div
       className="absolute bottom-5 left-1/2 -translate-x-1/2 z-[1200] flex flex-col items-center gap-2 max-w-[calc(100%-1.5rem)] pointer-events-none"
       onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
+      onContextMenu={(e) => e.stopPropagation()}
     >
-      {/* Top Parallel Bar: GPX Density Slider + Live Metrics + Ellipse Width/Length Controls */}
-      <div className="pointer-events-auto bg-white/95 backdrop-blur-md border border-[#eaeaea] rounded-xl px-3.5 py-2 shadow-[0_8px_24px_rgba(0,0,0,0.1)] flex flex-wrap items-center justify-center gap-3 w-full sm:w-auto">
-        <div className="flex items-center gap-2.5">
-          <span className="text-[11px] font-medium text-[#666666] whitespace-nowrap">
-            {labels.labelGpxDensity}
-          </span>
-          <input
-            type="range"
-            min={1}
-            max={100}
-            value={densityLevel}
-            onChange={(e) => onChangeDensity(Number(e.target.value))}
-            className="w-28 sm:w-36 h-1.5 bg-[#e4e4e7] rounded-full appearance-none cursor-pointer accent-[#171717]"
-            aria-label={labels.labelGpxDensity}
-          />
-          <span className="text-[11px] font-mono tabular-nums text-[#171717] whitespace-nowrap">
-            {labels.labelDensitySpacing} {spacingMeters} m
-          </span>
+      {/* Top Parallel Bar: Global GPX Density Slider + Per-Segment Density Lever + Ellipse Controls */}
+      <div className="pointer-events-auto bg-white/95 backdrop-blur-md border border-[#eaeaea] rounded-xl px-3.5 py-2 shadow-[0_8px_24px_rgba(0,0,0,0.1)] flex flex-col gap-2 w-full sm:w-auto">
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="text-[11px] font-medium text-[#666666] whitespace-nowrap">
+              {labels.labelGpxDensity}
+            </span>
+            <input
+              type="range"
+              min={1}
+              max={100}
+              value={densityLevel}
+              onChange={(e) => onChangeDensity(Number(e.target.value))}
+              className="w-28 sm:w-36 h-1.5 bg-[#e4e4e7] rounded-full appearance-none cursor-pointer accent-[#171717]"
+              aria-label={labels.labelGpxDensity}
+            />
+            <span className="text-[11px] font-mono tabular-nums text-[#171717] whitespace-nowrap">
+              {labels.labelDensitySpacing} {spacingMeters} m
+            </span>
+          </div>
+
+          <div className="w-px h-4 bg-[#eaeaea] hidden sm:block" />
+
+          <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums">
+            <span className="px-1.5 py-0.5 bg-[#fafafa] border border-[#eaeaea] rounded text-[#171717] font-semibold">
+              {pointCount} pkt
+            </span>
+            <span className="text-[#666666]">
+              {distanceKm.toFixed(2)} km
+            </span>
+          </div>
+
+          {ellipseDimensions && onUpdateEllipseDimensions && (
+            <>
+              <div className="w-px h-4 bg-[#eaeaea] hidden sm:block" />
+              <div className="flex items-center gap-2">
+                <label className="flex items-center gap-1 text-[11px] text-[#666666]">
+                  <span>{labels.labelEllipseWidth}</span>
+                  <input
+                    type="number"
+                    min={10}
+                    step={20}
+                    value={ellipseDimensions.widthMeters}
+                    onChange={(e) => {
+                      const nextW = Math.max(10, Number(e.target.value) || 10);
+                      onUpdateEllipseDimensions(nextW, ellipseDimensions.heightMeters);
+                    }}
+                    className="w-16 bg-[#fafafa] border border-[#eaeaea] focus:border-[#171717] rounded px-1.5 py-0.5 text-[11px] font-mono tabular-nums text-[#171717] outline-none"
+                  />
+                  <span className="text-[10px] font-mono text-[#888888]">m</span>
+                </label>
+                <label className="flex items-center gap-1 text-[11px] text-[#666666]">
+                  <span>{labels.labelEllipseLength}</span>
+                  <input
+                    type="number"
+                    min={10}
+                    step={20}
+                    value={ellipseDimensions.heightMeters}
+                    onChange={(e) => {
+                      const nextH = Math.max(10, Number(e.target.value) || 10);
+                      onUpdateEllipseDimensions(ellipseDimensions.widthMeters, nextH);
+                    }}
+                    className="w-16 bg-[#fafafa] border border-[#eaeaea] focus:border-[#171717] rounded px-1.5 py-0.5 text-[11px] font-mono tabular-nums text-[#171717] outline-none"
+                  />
+                  <span className="text-[10px] font-mono text-[#888888]">m</span>
+                </label>
+              </div>
+            </>
+          )}
         </div>
 
-        <div className="w-px h-4 bg-[#eaeaea] hidden sm:block" />
-
-        <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums">
-          <span className="px-1.5 py-0.5 bg-[#fafafa] border border-[#eaeaea] rounded text-[#171717] font-semibold">
-            {pointCount} pkt
-          </span>
-          <span className="text-[#666666]">
-            {distanceKm.toFixed(2)} km
-          </span>
-        </div>
-
-        {ellipseDimensions && onUpdateEllipseDimensions && (
-          <>
-            <div className="w-px h-4 bg-[#eaeaea] hidden sm:block" />
-            <div className="flex items-center gap-2">
-              <label className="flex items-center gap-1 text-[11px] text-[#666666]">
-                <span>{labels.labelEllipseWidth}</span>
-                <input
-                  type="number"
-                  min={10}
-                  step={20}
-                  value={ellipseDimensions.widthMeters}
-                  onChange={(e) => {
-                    const nextW = Math.max(10, Number(e.target.value) || 10);
-                    onUpdateEllipseDimensions(nextW, ellipseDimensions.heightMeters);
-                  }}
-                  className="w-16 bg-[#fafafa] border border-[#eaeaea] focus:border-[#171717] rounded px-1.5 py-0.5 text-[11px] font-mono tabular-nums text-[#171717] outline-none"
-                />
-                <span className="text-[10px] font-mono text-[#888888]">m</span>
-              </label>
-              <label className="flex items-center gap-1 text-[11px] text-[#666666]">
-                <span>{labels.labelEllipseLength}</span>
-                <input
-                  type="number"
-                  min={10}
-                  step={20}
-                  value={ellipseDimensions.heightMeters}
-                  onChange={(e) => {
-                    const nextH = Math.max(10, Number(e.target.value) || 10);
-                    onUpdateEllipseDimensions(ellipseDimensions.widthMeters, nextH);
-                  }}
-                  className="w-16 bg-[#fafafa] border border-[#eaeaea] focus:border-[#171717] rounded px-1.5 py-0.5 text-[11px] font-mono tabular-nums text-[#171717] outline-none"
-                />
-                <span className="text-[10px] font-mono text-[#888888]">m</span>
-              </label>
+        {/* Per-segment GPX density lever relative to global slider */}
+        {activeSegment && (
+          <div className="pt-1.5 border-t border-[#f0f0f0] flex flex-wrap items-center justify-center gap-2.5">
+            <div className="flex items-center gap-1">
+              <span className="text-[10px] uppercase tracking-wider font-medium text-[#888888] mr-1">
+                {labels.labelSegmentDensity}
+              </span>
+              {segments.map((seg, idx) => {
+                const isSelected = seg.id === activeSegment.id;
+                const factor = seg.densityFactor ?? 1;
+                return (
+                  <button
+                    key={seg.id}
+                    type="button"
+                    onClick={() => onSelectSegment(seg.id)}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums transition-colors ${
+                      isSelected
+                        ? 'bg-[#171717] text-white'
+                        : 'bg-[#fafafa] hover:bg-[#f4f4f5] text-[#666666] border border-[#eaeaea]'
+                    }`}
+                  >
+                    #{idx + 1}{factor !== 1 ? ` · ${factor}x` : ''}
+                  </button>
+                );
+              })}
             </div>
-          </>
+
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] font-mono text-[#888888]">0.25x</span>
+              <input
+                type="range"
+                min={0.25}
+                max={3}
+                step={0.25}
+                value={activeFactor}
+                onChange={(e) => onChangeSegmentDensityFactor(activeSegment.id, Number(e.target.value))}
+                className="w-24 sm:w-28 h-1.5 bg-[#e4e4e7] rounded-full appearance-none cursor-pointer accent-[#0070f3]"
+                aria-label={labels.labelSegmentDensity}
+              />
+              <span className="text-[10px] font-mono text-[#888888]">3x</span>
+              <span className="px-1.5 py-0.5 rounded bg-[#eff6ff] border border-[#dbeafe] text-[#0070f3] text-[10px] font-mono tabular-nums font-semibold min-w-[38px] text-center">
+                {activeFactor.toFixed(2).replace(/\.00$/, '')}x
+              </span>
+              {activeFactor !== 1 && (
+                <button
+                  type="button"
+                  onClick={() => onChangeSegmentDensityFactor(activeSegment.id, 1)}
+                  title={labels.labelSegmentReset}
+                  className="p-1 rounded text-[#888888] hover:text-[#171717] hover:bg-[#f4f4f5] transition-colors"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
         )}
       </div>
 

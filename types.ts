@@ -21,12 +21,16 @@ export type DrawingSegment =
       id: string;
       type: 'freehand';
       points: Waypoint[];
+      isFinished?: boolean;
+      mode?: 'drag' | 'click';
+      densityFactor?: number;
     }
   | {
       id: string;
       type: 'polyline';
       vertices: Waypoint[];
       isFinished: boolean;
+      densityFactor?: number;
     }
   | {
       id: string;
@@ -35,6 +39,7 @@ export type DrawingSegment =
       radiusLatDeg: number;
       radiusLonDeg: number;
       startAngleRad: number;
+      densityFactor?: number;
     };
 
 export interface SavedRoute {

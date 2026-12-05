@@ -59,6 +59,12 @@ export const densityLevelToSpacingMeters = (densityLevel: number): number => {
   return Math.max(4, Math.round(spacing));
 };
 
+/**
+ * Uniformly resamples an open polyline or freehand curve so GPX points are evenly
+ * distributed between key nodes.
+ * - preserveVertices = true: each edge between consecutive vertices is subdivided into equal intervals.
+ * - preserveVertices = false: total arc length between start and end key node is divided into equal intervals.
+ */
 export const resampleOpenPolyline = (
   points: Waypoint[],
   spacingMeters: number,
@@ -68,16 +74,15 @@ export const resampleOpenPolyline = (
   if (points.length === 1) return [{ lat: points[0].lat, lon: points[0].lon, ele: points[0].ele ?? 75 }];
 
   const safeSpacing = Math.max(3, spacingMeters);
-  const result: Waypoint[] = [{ lat: points[0].lat, lon: points[0].lon, ele: points[0].ele ?? 75 }];
 
   if (preserveVertices) {
-    // Subdivide each straight segment uniformly while strictly preserving vertices
+    const result: Waypoint[] = [{ lat: points[0].lat, lon: points[0].lon, ele: points[0].ele ?? 75 }];
     for (let i = 1; i < points.length; i++) {
       const prev = points[i - 1];
       const curr = points[i];
       const segLen = haversineDistanceMeters(prev, curr);
       if (segLen < 0.2) continue;
-      const steps = Math.max(1, Math.min(250, Math.ceil(segLen / safeSpacing)));
+      const steps = Math.max(1, Math.min(300, Math.round(segLen / safeSpacing)));
       for (let s = 1; s <= steps; s++) {
         const t = s / steps;
         result.push({
@@ -86,40 +91,46 @@ export const resampleOpenPolyline = (
           ele: 75
         });
       }
-      if (result.length >= 1200) break;
+      if (result.length >= 1500) break;
     }
     return result;
   }
 
-  // Smooth arc-length resampling along freehand curve
-  let carry = 0;
+  // Uniform arc-length distribution from first key node to last key node
+  const cumulativeDist: number[] = [0];
   for (let i = 1; i < points.length; i++) {
-    const prev = points[i - 1];
-    const curr = points[i];
-    const segLen = haversineDistanceMeters(prev, curr);
-    if (segLen < 0.2) continue;
+    cumulativeDist.push(cumulativeDist[i - 1] + haversineDistanceMeters(points[i - 1], points[i]));
+  }
+  const totalLen = cumulativeDist[cumulativeDist.length - 1];
+  if (totalLen < 0.2) {
+    return [{ lat: points[0].lat, lon: points[0].lon, ele: points[0].ele ?? 75 }];
+  }
 
-    let distAlongSeg = safeSpacing - carry;
-    while (distAlongSeg <= segLen && result.length < 1200) {
-      const t = distAlongSeg / segLen;
-      result.push({
-        lat: prev.lat + (curr.lat - prev.lat) * t,
-        lon: prev.lon + (curr.lon - prev.lon) * t,
-        ele: 75
-      });
-      distAlongSeg += safeSpacing;
+  const steps = Math.max(1, Math.min(1200, Math.round(totalLen / safeSpacing)));
+  const stepLen = totalLen / steps;
+  const result: Waypoint[] = [{ lat: points[0].lat, lon: points[0].lon, ele: points[0].ele ?? 75 }];
+
+  let segIdx = 0;
+  for (let s = 1; s < steps; s++) {
+    const targetDist = s * stepLen;
+    while (segIdx < cumulativeDist.length - 2 && cumulativeDist[segIdx + 1] < targetDist) {
+      segIdx++;
     }
-
-    const lastPlacedOffset = distAlongSeg - safeSpacing;
-    carry = lastPlacedOffset > 0 ? segLen - lastPlacedOffset : carry + segLen;
+    const d0 = cumulativeDist[segIdx];
+    const d1 = cumulativeDist[segIdx + 1];
+    const span = d1 - d0;
+    const t = span > 0 ? (targetDist - d0) / span : 0;
+    const p0 = points[segIdx];
+    const p1 = points[segIdx + 1];
+    result.push({
+      lat: p0.lat + (p1.lat - p0.lat) * t,
+      lon: p0.lon + (p1.lon - p0.lon) * t,
+      ele: 75
+    });
   }
 
-  const lastInput = points[points.length - 1];
-  const lastOut = result[result.length - 1];
-  if (haversineDistanceMeters(lastOut, lastInput) > 0.5) {
-    result.push({ lat: lastInput.lat, lon: lastInput.lon, ele: lastInput.ele ?? 75 });
-  }
-
+  const last = points[points.length - 1];
+  result.push({ lat: last.lat, lon: last.lon, ele: last.ele ?? 75 });
   return result;
 };
 
@@ -163,7 +174,6 @@ export const sampleEllipse = (
   const { rxMeters, ryMeters } = getEllipseDimensionsMeters(center, radiusLatDeg, radiusLonDeg);
   if (rxMeters < 1 && ryMeters < 1) return [];
 
-  // Ramanujan approximation for ellipse perimeter
   const a = Math.max(rxMeters, ryMeters);
   const b = Math.min(rxMeters, ryMeters);
   const h = Math.pow(a - b, 2) / Math.pow(a + b || 1, 2);
@@ -197,30 +207,35 @@ export const getEllipseAnchorPoint = (
 
 export interface SegmentEndpoint {
   segmentId: string;
-  kind: 'start' | 'end';
+  kind: 'start' | 'end' | 'junction';
   point: Waypoint;
+  connectionCount: number;
 }
 
+/**
+ * Returns snap/key-node anchors across all drawn segments.
+ * Endpoints where multiple lines join are flagged with connectionCount >= 2.
+ */
 export const getSegmentEndpoints = (segments: DrawingSegment[]): SegmentEndpoint[] => {
-  const anchors: SegmentEndpoint[] = [];
+  const rawAnchors: Array<{ segmentId: string; kind: 'start' | 'end'; point: Waypoint }> = [];
   segments.forEach(seg => {
     if (seg.type === 'freehand') {
       if (seg.points.length >= 1) {
-        anchors.push({ segmentId: seg.id, kind: 'start', point: seg.points[0] });
+        rawAnchors.push({ segmentId: seg.id, kind: 'start', point: seg.points[0] });
         if (seg.points.length >= 2) {
-          anchors.push({ segmentId: seg.id, kind: 'end', point: seg.points[seg.points.length - 1] });
+          rawAnchors.push({ segmentId: seg.id, kind: 'end', point: seg.points[seg.points.length - 1] });
         }
       }
     } else if (seg.type === 'polyline') {
       if (seg.vertices.length >= 1) {
-        anchors.push({ segmentId: seg.id, kind: 'start', point: seg.vertices[0] });
+        rawAnchors.push({ segmentId: seg.id, kind: 'start', point: seg.vertices[0] });
         if (seg.vertices.length >= 2) {
-          anchors.push({ segmentId: seg.id, kind: 'end', point: seg.vertices[seg.vertices.length - 1] });
+          rawAnchors.push({ segmentId: seg.id, kind: 'end', point: seg.vertices[seg.vertices.length - 1] });
         }
       }
     } else if (seg.type === 'ellipse') {
       if (seg.radiusLatDeg > 0 || seg.radiusLonDeg > 0) {
-        anchors.push({
+        rawAnchors.push({
           segmentId: seg.id,
           kind: 'end',
           point: getEllipseAnchorPoint(seg.center, seg.radiusLatDeg, seg.radiusLonDeg, seg.startAngleRad)
@@ -228,27 +243,51 @@ export const getSegmentEndpoints = (segments: DrawingSegment[]): SegmentEndpoint
       }
     }
   });
-  return anchors;
+
+  // Merge nearby/snapped anchors into key nodes and count how many lines meet there
+  const merged: SegmentEndpoint[] = [];
+  rawAnchors.forEach(a => {
+    const existing = merged.find(m => haversineDistanceMeters(m.point, a.point) < 0.8);
+    if (existing) {
+      existing.connectionCount += 1;
+      existing.kind = 'junction';
+    } else {
+      merged.push({
+        segmentId: a.segmentId,
+        kind: a.kind,
+        point: a.point,
+        connectionCount: 1
+      });
+    }
+  });
+
+  return merged;
 };
 
-export const segmentsToWaypoints = (segments: DrawingSegment[], spacingMeters: number): Waypoint[] => {
+export const sampleSegment = (seg: DrawingSegment, baseSpacingMeters: number): Waypoint[] => {
+  const factor = Math.max(0.2, Math.min(4, seg.densityFactor ?? 1));
+  const effectiveSpacing = Math.max(3, baseSpacingMeters / factor);
+
+  if (seg.type === 'freehand') {
+    return resampleOpenPolyline(seg.points, effectiveSpacing, seg.mode === 'click');
+  }
+  if (seg.type === 'polyline') {
+    return resampleOpenPolyline(seg.vertices, effectiveSpacing, true);
+  }
+  return sampleEllipse(seg.center, seg.radiusLatDeg, seg.radiusLonDeg, seg.startAngleRad, effectiveSpacing);
+};
+
+export const segmentsToWaypoints = (segments: DrawingSegment[], baseSpacingMeters: number): Waypoint[] => {
   const combined: Waypoint[] = [];
 
   segments.forEach(seg => {
-    let sampled: Waypoint[] = [];
-    if (seg.type === 'freehand') {
-      sampled = resampleOpenPolyline(seg.points, spacingMeters, false);
-    } else if (seg.type === 'polyline') {
-      sampled = resampleOpenPolyline(seg.vertices, spacingMeters, true);
-    } else if (seg.type === 'ellipse') {
-      sampled = sampleEllipse(seg.center, seg.radiusLatDeg, seg.radiusLonDeg, seg.startAngleRad, spacingMeters);
-    }
+    const sampled = sampleSegment(seg, baseSpacingMeters);
 
     sampled.forEach((pt, idx) => {
       if (idx === 0 && combined.length > 0) {
         const prev = combined[combined.length - 1];
         if (haversineDistanceMeters(prev, pt) < 0.8) {
-          return; // Skip duplicate snapped join point
+          return;
         }
       }
       combined.push(pt);

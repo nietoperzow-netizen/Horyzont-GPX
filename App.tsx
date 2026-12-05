@@ -248,6 +248,7 @@ const App: React.FC = () => {
   const [drawingTargetUid, setDrawingTargetUid] = useState<string | null>(null);
   const [drawingTool, setDrawingTool] = useState<DrawingTool>('freehand');
   const [drawingSegments, setDrawingSegments] = useState<DrawingSegment[]>([]);
+  const [selectedSegmentId, setSelectedSegmentId] = useState<string | null>(null);
   const [densityLevel, setDensityLevel] = useState<number>(60);
   const [showSaveRouteModal, setShowSaveRouteModal] = useState(false);
   const [saveRouteNameInput, setSaveRouteNameInput] = useState('');
@@ -834,6 +835,7 @@ const App: React.FC = () => {
       setSelectedTrackerUid(targetTrackerUid);
     }
     setDrawingSegments([]);
+    setSelectedSegmentId(null);
     setDrawingTool('freehand');
     setIsDrawingMode(true);
   };
@@ -841,20 +843,28 @@ const App: React.FC = () => {
   const handleCloseDrawing = () => {
     setIsDrawingMode(false);
     setDrawingSegments([]);
+    setSelectedSegmentId(null);
     setShowSaveRouteModal(false);
   };
 
   const handleSelectDrawingTool = (nextTool: DrawingTool) => {
-    if (drawingTool === 'polyline' && nextTool !== 'polyline') {
+    if ((drawingTool === 'polyline' || drawingTool === 'freehand') && nextTool !== drawingTool) {
       setDrawingSegments(prev =>
         prev.map(seg =>
-          seg.type === 'polyline' && !seg.isFinished
+          (seg.type === 'polyline' || seg.type === 'freehand') && !seg.isFinished
             ? { ...seg, isFinished: true }
             : seg
         )
       );
     }
     setDrawingTool(nextTool);
+  };
+
+  const handleChangeSegmentDensityFactor = (segmentId: string, factor: number) => {
+    const clamped = Math.max(0.25, Math.min(3, factor));
+    setDrawingSegments(prev =>
+      prev.map(seg => (seg.id === segmentId ? { ...seg, densityFactor: clamped } : seg))
+    );
   };
 
   const handleUndoDrawing = () => {
@@ -868,19 +878,31 @@ const App: React.FC = () => {
             : seg
         );
       }
-      return prev.slice(0, -1);
+      if (last.type === 'freehand' && last.mode === 'click' && last.points.length > 1) {
+        return prev.map((seg, i) =>
+          i === prev.length - 1 && seg.type === 'freehand'
+            ? { ...seg, points: seg.points.slice(0, -1), isFinished: false }
+            : seg
+        );
+      }
+      const next = prev.slice(0, -1);
+      if (selectedSegmentId === last.id) {
+        setSelectedSegmentId(next.length > 0 ? next[next.length - 1].id : null);
+      }
+      return next;
     });
   };
 
   const handleClearDrawing = () => {
     setDrawingSegments([]);
+    setSelectedSegmentId(null);
   };
 
   const handleRequestSaveRoute = () => {
     if (drawingPreviewWaypoints.length < 2) return;
     setDrawingSegments(prev =>
       prev.map(seg =>
-        seg.type === 'polyline' && !seg.isFinished
+        (seg.type === 'polyline' || seg.type === 'freehand') && !seg.isFinished
           ? { ...seg, isFinished: true }
           : seg
       )
@@ -2025,6 +2047,8 @@ const App: React.FC = () => {
                 drawingSegments={drawingSegments}
                 drawingSpacingMeters={drawingSpacingMeters}
                 drawingColor={drawingColor}
+                selectedSegmentId={selectedSegmentId}
+                onSelectSegment={setSelectedSegmentId}
                 onChangeDrawingSegments={setDrawingSegments}
               />
 
@@ -2064,6 +2088,10 @@ const App: React.FC = () => {
                   onClear={handleClearDrawing}
                   onSave={handleRequestSaveRoute}
                   onClose={handleCloseDrawing}
+                  segments={drawingSegments}
+                  selectedSegmentId={selectedSegmentId}
+                  onSelectSegment={setSelectedSegmentId}
+                  onChangeSegmentDensityFactor={handleChangeSegmentDensityFactor}
                   ellipseDimensions={activeEllipseDimensions}
                   onUpdateEllipseDimensions={handleUpdateEllipseDimensions}
                   labels={{
@@ -2076,6 +2104,8 @@ const App: React.FC = () => {
                     btnSaveRoute: t('btnSaveRoute'),
                     btnCloseDraw: t('btnCloseDraw'),
                     labelGpxDensity: t('labelGpxDensity'),
+                    labelSegmentDensity: t('labelSegmentDensity'),
+                    labelSegmentReset: t('labelSegmentReset'),
                     labelDensitySpacing: t('labelDensitySpacing'),
                     labelEllipseWidth: t('labelEllipseWidth'),
                     labelEllipseLength: t('labelEllipseLength'),
