@@ -49,6 +49,8 @@ export interface SavedRoute {
   shapeType: RouteShapeType;
   distanceKm: number;
   createdAt: string;
+  segments?: DrawingSegment[];
+  densityLevel?: number;
 }
 
 export interface TrackerInstance {

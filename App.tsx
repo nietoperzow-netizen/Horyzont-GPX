@@ -1,23 +1,45 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { Settings, Play, Pause, Square, Upload, Download, FileJson, MapPin, Activity, Wand2, Info, Repeat, Radio, ShieldAlert, Sparkles, Languages, Map, Github, List, Share2, X, Copy, Link as LinkIcon, Terminal, CheckCircle2, Navigation, Zap, HelpCircle, ChevronDown, ChevronUp, ChevronRight, LayoutTemplate, PartyPopper, GraduationCap, Users, Plus, Trash2, Pencil, Route as RouteIcon } from 'lucide-react';
-import { Waypoint, SimulationConfig, SimulationStatus, LogEntry, TrackerInstance, ExportedSettings, DrawingTool, DrawingSegment, SavedRoute } from './types';
+import {
+  Settings,
+  Play,
+  Pause,
+  Square,
+  Download,
+  FileJson,
+  Repeat,
+  ShieldAlert,
+  Languages,
+  Terminal,
+  HelpCircle,
+  Users,
+  Plus,
+  Route as RouteIcon
+} from 'lucide-react';
+import { Waypoint, SimulationConfig, LogEntry, TrackerInstance, ExportedSettings, DrawingTool, DrawingSegment, SavedRoute } from './types';
 import { DEFAULT_CONFIG, DIAGNOSTIC_POINTS, PRESET_ROUTES } from './constants';
 import { sendLocationUpdate, calculateBearing } from './services/traccarService';
 import {
   calculateRouteDistanceKm,
+  cloneDrawingSegments,
   densityLevelToSpacingMeters,
   dimensionsMetersToEllipseRadii,
   getEllipseDimensionsMeters,
   inferShapeType,
   parseGpx,
   segmentsToWaypoints,
-  serializeGpx
+  serializeGpx,
+  waypointsToDrawingSegments
 } from './services/gpxService';
-import { generateRoute } from './services/geminiService';
 import { translations, Language } from './translations';
 import SimulationMap from './components/SimulationMap';
 import DrawingToolbar from './components/DrawingToolbar';
 import RoutesCollectionTab from './components/RoutesCollectionTab';
+import TrackerCard from './components/TrackerCard';
+import ServerConfigTab from './components/ServerConfigTab';
+import LogsTab from './components/LogsTab';
+import { MapHudOverlay, DrawingTargetBanner } from './components/MapHudOverlay';
+import { WelcomeModal, SaveRouteModal, ShareModal, TourOverlay } from './components/AppModals';
+import { Button, Card, CardDescription, CardTitle, FieldLabel, HintTooltip, Input, SegmentedTabs, UI_TOKENS, cn } from './components/ui';
 
 // Types for Tutorial
 type TourStep = {
@@ -40,16 +62,6 @@ const TOUR_STEPS: TourStep[] = [
   { targetId: 'tour-status-panel', translationKeyTitle: 'tourStepStatusTitle', translationKeyDesc: 'tourStepStatusDesc', position: 'left' },
   { targetId: null, translationKeyTitle: 'tourStepFinalTitle', translationKeyDesc: 'tourStepFinalDesc', position: 'center' }
 ];
-
-const Tooltip: React.FC<{ text: string }> = ({ text }) => (
-  <div className="group relative flex items-center ml-1.5">
-    <Info className="w-3.5 h-3.5 text-[#888888] hover:text-[#171717] cursor-help transition-colors" />
-    <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 hidden group-hover:block w-52 px-2.5 py-2 bg-[#171717] text-[11px] leading-snug text-white rounded-md shadow-[0_8px_24px_rgba(0,0,0,0.18)] z-50 pointer-events-none font-sans">
-      {text}
-      <div className="absolute top-full left-1/2 -translate-x-1/2 -mt-1 border-4 border-transparent border-t-[#171717]" />
-    </div>
-  </div>
-);
 
 const createTrackerUid = (): string =>
   `trk_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
@@ -246,6 +258,8 @@ const App: React.FC = () => {
   // State: GPX Drawing Editor
   const [isDrawingMode, setIsDrawingMode] = useState(false);
   const [drawingTargetUid, setDrawingTargetUid] = useState<string | null>(null);
+  const [editingRouteId, setEditingRouteId] = useState<string | null>(null);
+  const [drawingFitNonce, setDrawingFitNonce] = useState(0);
   const [drawingTool, setDrawingTool] = useState<DrawingTool>('freehand');
   const [drawingSegments, setDrawingSegments] = useState<DrawingSegment[]>([]);
   const [selectedSegmentId, setSelectedSegmentId] = useState<string | null>(null);
@@ -736,6 +750,40 @@ const App: React.FC = () => {
     addLog(`${target.name || target.id} ← ${saved.name} (${saved.route.length} pkt)`, 'success');
   };
 
+  const createTrackerWithSavedRoute = (routeId: string) => {
+    if (trackers.length >= 10) {
+      addLog("Maximum 10 trackers allowed in group.", 'error');
+      return;
+    }
+    const saved = savedRoutes.find(r => r.id === routeId);
+    if (!saved) return;
+
+    const idx = trackers.length;
+    const newUid = createTrackerUid();
+    const newId = buildTrackerId(idx, globalPrefix, globalSuffix);
+    const trackerName = saved.name.trim() || `Tracker ${idx + 1}`;
+
+    setTrackers(prev => [
+      ...prev,
+      {
+        uid: newUid,
+        id: newId,
+        name: trackerName,
+        route: saved.route,
+        savedRouteId: saved.id,
+        currentIndex: 0,
+        isRunning: false,
+        isWaitingToLoop: false,
+        lastSentTime: null,
+        color: TRACKER_COLORS[prev.length % TRACKER_COLORS.length],
+        speedMultiplier: 1,
+        battery: 100
+      }
+    ]);
+    setSelectedTrackerUid(newUid);
+    addLog(`+ ${trackerName} (${newId}) ← ${saved.name} (${saved.route.length} pkt)`, 'success');
+  };
+
   const handleTrackerRouteSelect = (uid: string, value: string) => {
     if (value.startsWith('saved:')) {
       assignSavedRouteToTracker(value.slice(6), uid);
@@ -830,6 +878,7 @@ const App: React.FC = () => {
   };
 
   const handleStartDrawing = (targetTrackerUid: string | null) => {
+    setEditingRouteId(null);
     setDrawingTargetUid(targetTrackerUid);
     if (targetTrackerUid) {
       setSelectedTrackerUid(targetTrackerUid);
@@ -840,8 +889,33 @@ const App: React.FC = () => {
     setIsDrawingMode(true);
   };
 
+  const handleEditSavedRoute = (route: SavedRoute) => {
+    const segments =
+      route.segments && route.segments.length > 0
+        ? cloneDrawingSegments(route.segments)
+        : waypointsToDrawingSegments(route.route);
+
+    if (typeof route.densityLevel === 'number') {
+      setDensityLevel(route.densityLevel);
+    }
+
+    const linkedTracker =
+      (selectedTrackerUid && trackers.find(t => t.uid === selectedTrackerUid && t.savedRouteId === route.id)) ||
+      trackers.find(t => t.savedRouteId === route.id) ||
+      null;
+
+    setEditingRouteId(route.id);
+    setDrawingTargetUid(linkedTracker ? linkedTracker.uid : null);
+    setDrawingSegments(segments);
+    setSelectedSegmentId(segments.length > 0 ? segments[segments.length - 1].id : null);
+    setDrawingTool('freehand');
+    setIsDrawingMode(true);
+    setDrawingFitNonce(n => n + 1);
+  };
+
   const handleCloseDrawing = () => {
     setIsDrawingMode(false);
+    setEditingRouteId(null);
     setDrawingSegments([]);
     setSelectedSegmentId(null);
     setShowSaveRouteModal(false);
@@ -915,12 +989,17 @@ const App: React.FC = () => {
           : seg
       )
     );
+    const editingRoute = editingRouteId
+      ? savedRoutes.find(r => r.id === editingRouteId)
+      : null;
     const targetTracker = drawingTargetUid
       ? trackers.find(t => t.uid === drawingTargetUid)
       : null;
-    const defaultName = targetTracker
-      ? (targetTracker.name || targetTracker.id)
-      : (lang === 'pl' ? `Trasa #${savedRoutes.length + 1}` : `Route #${savedRoutes.length + 1}`);
+    const defaultName = editingRoute
+      ? editingRoute.name
+      : targetTracker
+        ? (targetTracker.name || targetTracker.id)
+        : (lang === 'pl' ? `Trasa #${savedRoutes.length + 1}` : `Route #${savedRoutes.length + 1}`);
     setSaveRouteNameInput(defaultName);
     setShowSaveRouteModal(true);
   };
@@ -931,14 +1010,65 @@ const App: React.FC = () => {
 
     const trimmedName = saveRouteNameInput.trim() ||
       (lang === 'pl' ? `Trasa #${savedRoutes.length + 1}` : `Route #${savedRoutes.length + 1}`);
+    const savedSegments = cloneDrawingSegments(drawingSegments);
+    const shapeType = inferShapeType(drawingSegments);
+
+    if (editingRouteId && savedRoutes.some(r => r.id === editingRouteId)) {
+      const updatedRoute: SavedRoute = {
+        ...(savedRoutes.find(r => r.id === editingRouteId) as SavedRoute),
+        name: trimmedName,
+        route: drawingPreviewWaypoints,
+        shapeType,
+        distanceKm: drawingPreviewDistanceKm,
+        segments: savedSegments,
+        densityLevel
+      };
+
+      setSavedRoutes(prev => prev.map(r => (r.id === editingRouteId ? updatedRoute : r)));
+
+      const affectedTrackers = trackers.filter(t => t.savedRouteId === editingRouteId);
+      affectedTrackers.forEach(t => {
+        if (simulationTimersRef.current[t.uid]) {
+          clearTimeout(simulationTimersRef.current[t.uid]);
+          delete simulationTimersRef.current[t.uid];
+        }
+      });
+
+      if (affectedTrackers.length > 0) {
+        setTrackers(prev =>
+          prev.map(t =>
+            t.savedRouteId === editingRouteId
+              ? {
+                  ...t,
+                  route: updatedRoute.route,
+                  presetId: undefined,
+                  gpxFileName: undefined,
+                  currentIndex: 0,
+                  isRunning: false,
+                  isWaitingToLoop: false
+                }
+              : t
+          )
+        );
+      }
+
+      addLog(`Zaktualizowano trasę "${trimmedName}" (${updatedRoute.route.length} pkt).`, 'success');
+      setShowSaveRouteModal(false);
+      setIsDrawingMode(false);
+      setEditingRouteId(null);
+      setDrawingSegments([]);
+      return;
+    }
 
     const newSavedRoute: SavedRoute = {
       id: `route_${Math.random().toString(36).slice(2, 9)}_${Date.now().toString(36)}`,
       name: trimmedName,
       route: drawingPreviewWaypoints,
-      shapeType: inferShapeType(drawingSegments),
+      shapeType,
       distanceKm: drawingPreviewDistanceKm,
-      createdAt: new Date().toISOString()
+      createdAt: new Date().toISOString(),
+      segments: savedSegments,
+      densityLevel
     };
 
     setSavedRoutes(prev => [newSavedRoute, ...prev]);
@@ -970,6 +1100,7 @@ const App: React.FC = () => {
 
     setShowSaveRouteModal(false);
     setIsDrawingMode(false);
+    setEditingRouteId(null);
     setDrawingSegments([]);
   };
 
@@ -1142,285 +1273,131 @@ const App: React.FC = () => {
 
   return (
     <div className="flex h-screen w-full flex-col md:flex-row bg-[#fafafa] text-[#171717] overflow-hidden font-sans relative">
-      
       {/* SPOTLIGHT TOUR OVERLAY */}
-      {tourStep >= 0 && TOUR_STEPS[tourStep] && (
-          <div className="fixed inset-0 z-[5000] pointer-events-none">
-              {TOUR_STEPS[tourStep].targetId && tourRect && (() => {
-                  const tooltipWidth = 320;
-                  const estimatedHeight = 195;
-                  const placeAbove =
-                    tourRect.bottom + estimatedHeight + 20 > window.innerHeight &&
-                    tourRect.top - estimatedHeight - 16 > 16;
-                  const top = placeAbove
-                    ? Math.max(16, tourRect.top - estimatedHeight - 12)
-                    : Math.min(Math.max(16, tourRect.bottom + 14), Math.max(16, window.innerHeight - estimatedHeight - 16));
-                  const left = Math.min(
-                    Math.max(16, tourRect.left + tooltipWidth > window.innerWidth ? tourRect.right - tooltipWidth : tourRect.left),
-                    Math.max(16, window.innerWidth - tooltipWidth - 16)
-                  );
-                  return (
-                    <>
-                      <div 
-                          className="absolute transition-all duration-200 ease-out"
-                          style={{
-                              top: tourRect.top, left: tourRect.left, width: tourRect.width, height: tourRect.height,
-                              boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.55)',
-                              borderRadius: '8px'
-                          }}
-                      />
-                      <div 
-                           className="absolute border-2 border-[#0070f3] rounded-lg transition-all duration-200 ease-out"
-                           style={{
-                              top: tourRect.top - 4, left: tourRect.left - 4, width: tourRect.width + 8, height: tourRect.height + 8,
-                           }}
-                      />
-                      <div 
-                          className="absolute pointer-events-auto bg-white border border-[#eaeaea] p-5 rounded-xl shadow-[0_16px_48px_rgba(0,0,0,0.16)] w-80 flex flex-col gap-3 transition-all duration-200 z-[5001]"
-                          style={{ top, left }}
-                      >
-                          <div className="flex justify-between items-start gap-2">
-                             <h3 className="text-sm font-semibold text-[#171717]">{t(TOUR_STEPS[tourStep].translationKeyTitle)}</h3>
-                             <span className="text-[11px] font-mono tabular-nums text-[#666666] whitespace-nowrap">
-                                 {tourStep + 1} / {TOUR_STEPS.length}
-                             </span>
-                          </div>
-                          <p className="text-xs text-[#666666] leading-relaxed">
-                              {t(TOUR_STEPS[tourStep].translationKeyDesc)}
-                          </p>
-                          <div className="flex justify-between items-center pt-2 border-t border-[#eaeaea]">
-                              <button onClick={skipTour} className="text-xs text-[#666666] hover:text-[#171717] font-medium whitespace-nowrap">
-                                  {t('tourSkip')}
-                              </button>
-                              <button onClick={nextTourStep} className="px-3.5 py-1.5 bg-[#171717] hover:bg-[#2e2e2e] text-white font-medium text-xs rounded-md transition-colors whitespace-nowrap">
-                                  {tourStep === TOUR_STEPS.length - 1 ? t('tourFinish') : t('tourNext')}
-                              </button>
-                          </div>
-                      </div>
-                    </>
-                  );
-              })()}
-              {TOUR_STEPS[tourStep].targetId === null && (
-                  <div className="absolute inset-0 bg-black/45 backdrop-blur-[2px] flex items-center justify-center pointer-events-auto p-4">
-                      <div className="bg-white border border-[#eaeaea] p-7 rounded-xl shadow-[0_20px_60px_rgba(0,0,0,0.16)] max-w-md w-full flex flex-col gap-4 text-center">
-                          <div className="w-11 h-11 bg-[#fafafa] border border-[#eaeaea] text-[#171717] rounded-lg flex items-center justify-center mx-auto">
-                              <PartyPopper className="w-5 h-5" />
-                          </div>
-                          <h3 className="text-lg font-semibold text-[#171717] tracking-tight">{t('tourStepFinalTitle')}</h3>
-                          <p className="text-[#666666] text-xs leading-relaxed">{t('tourStepFinalDesc')}</p>
-                          <button onClick={nextTourStep} className="w-full py-2.5 bg-[#171717] hover:bg-[#2e2e2e] text-white font-medium text-xs rounded-md transition-colors">
-                              {t('tourFinish')}
-                          </button>
-                      </div>
-                  </div>
-              )}
-          </div>
-      )}
+      <TourOverlay
+        active={tourStep >= 0 && Boolean(TOUR_STEPS[tourStep])}
+        stepIndex={tourStep}
+        totalSteps={TOUR_STEPS.length}
+        targetId={TOUR_STEPS[tourStep]?.targetId ?? null}
+        tourRect={tourRect}
+        title={TOUR_STEPS[tourStep] ? t(TOUR_STEPS[tourStep].translationKeyTitle) : ''}
+        description={TOUR_STEPS[tourStep] ? t(TOUR_STEPS[tourStep].translationKeyDesc) : ''}
+        finalTitle={t('tourStepFinalTitle')}
+        finalDescription={t('tourStepFinalDesc')}
+        onSkip={skipTour}
+        onNext={nextTourStep}
+        labels={{
+          tourSkip: t('tourSkip'),
+          tourNext: t('tourNext'),
+          tourFinish: t('tourFinish')
+        }}
+      />
 
       {/* WELCOME MODAL */}
-      {showWelcomeModal && (
-          <div className="fixed inset-0 z-[4000] bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-4">
-              <div className="bg-white border border-[#eaeaea] w-full max-w-lg rounded-xl shadow-[0_20px_60px_rgba(0,0,0,0.16)] p-6 flex flex-col gap-5">
-                  <div className="flex justify-between items-start">
-                      <div className="flex items-center gap-3">
-                          <div className="w-10 h-10 flex items-center justify-center shrink-0">
-                              <img src="/assets/aistudio/obraz_615bab60.png" alt="Horyzont GPX" className="w-full h-full object-contain" />
-                          </div>
-                          <div>
-                              <h2 className="text-base font-semibold text-[#171717] tracking-tight">{t('welcomeTitle')}</h2>
-                              <span className="text-xs font-mono text-[#666666]">{t('welcomeSubtitle')}</span>
-                          </div>
-                      </div>
-                      <button onClick={handleCloseWelcome} className="text-[#888888] hover:text-[#171717] p-1 rounded-md hover:bg-[#fafafa] transition-colors">
-                          <X className="w-4 h-4" />
-                      </button>
-                  </div>
-
-                  <div className="divide-y divide-[#eaeaea] border border-[#eaeaea] rounded-lg overflow-hidden bg-white">
-                      <div className="p-3.5 flex items-start gap-3">
-                          <MapPin className="w-4 h-4 text-[#0070f3] mt-0.5 flex-shrink-0" />
-                          <div>
-                              <h4 className="text-xs font-semibold text-[#171717]">{t('welcomeFeat1')}</h4>
-                              <p className="text-xs text-[#666666] mt-0.5">{t('welcomeDesc1')}</p>
-                          </div>
-                      </div>
-                      <div className="p-3.5 flex items-start gap-3">
-                          <Users className="w-4 h-4 text-[#171717] mt-0.5 flex-shrink-0" />
-                          <div>
-                              <h4 className="text-xs font-semibold text-[#171717]">{t('welcomeFeat2')}</h4>
-                              <p className="text-xs text-[#666666] mt-0.5">{t('welcomeDesc2')}</p>
-                          </div>
-                      </div>
-                      <div className="p-3.5 flex items-start gap-3">
-                          <Radio className="w-4 h-4 text-[#059669] mt-0.5 flex-shrink-0" />
-                          <div>
-                              <h4 className="text-xs font-semibold text-[#171717]">{t('welcomeFeat3')}</h4>
-                              <p className="text-xs text-[#666666] mt-0.5">{t('welcomeDesc3')}</p>
-                          </div>
-                      </div>
-                  </div>
-
-                  <div className="flex flex-col gap-3">
-                      <div className="flex items-center gap-2">
-                          <input 
-                            type="checkbox" 
-                            id="dontShow" 
-                            checked={dontShowWelcomeAgain}
-                            onChange={(e) => setDontShowWelcomeAgain(e.target.checked)}
-                            className="rounded border-[#d4d4d8] text-[#171717] focus:ring-0"
-                          />
-                          <label htmlFor="dontShow" className="text-xs text-[#666666] cursor-pointer">{t('checkDontShow')}</label>
-                      </div>
-
-                      <div className="flex gap-2.5">
-                          <button 
-                            onClick={startTour}
-                            className="flex-1 py-2.5 bg-white hover:bg-[#fafafa] text-[#171717] font-medium text-xs rounded-md flex items-center justify-center gap-2 transition-colors border border-[#eaeaea] whitespace-nowrap"
-                          >
-                              <GraduationCap className="w-4 h-4 text-[#666666]" />
-                              {t('btnTutorial')}
-                          </button>
-                          <button 
-                            onClick={handleCloseWelcome}
-                            className="flex-[2] py-2.5 bg-[#171717] hover:bg-[#2e2e2e] text-white font-medium text-xs rounded-md transition-colors whitespace-nowrap"
-                          >
-                              {t('btnStartApp')}
-                          </button>
-                      </div>
-                  </div>
-              </div>
-          </div>
-      )}
+      <WelcomeModal
+        open={showWelcomeModal}
+        dontShowAgain={dontShowWelcomeAgain}
+        onChangeDontShowAgain={setDontShowWelcomeAgain}
+        onStartTour={startTour}
+        onClose={handleCloseWelcome}
+        labels={{
+          welcomeTitle: t('welcomeTitle'),
+          welcomeSubtitle: t('welcomeSubtitle'),
+          welcomeFeat1: t('welcomeFeat1'),
+          welcomeDesc1: t('welcomeDesc1'),
+          welcomeFeat2: t('welcomeFeat2'),
+          welcomeDesc2: t('welcomeDesc2'),
+          welcomeFeat3: t('welcomeFeat3'),
+          welcomeDesc3: t('welcomeDesc3'),
+          checkDontShow: t('checkDontShow'),
+          btnTutorial: t('btnTutorial'),
+          btnStartApp: t('btnStartApp')
+        }}
+      />
 
       {/* SAVE DRAWN ROUTE MODAL */}
-      {showSaveRouteModal && (
-        <div className="fixed inset-0 z-[4500] bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-4">
-          <form
-            onSubmit={handleConfirmSaveRoute}
-            className="bg-white border border-[#eaeaea] max-w-md w-full rounded-xl shadow-[0_20px_60px_rgba(0,0,0,0.16)] p-6 relative space-y-4"
-          >
-            <button
-              type="button"
-              onClick={() => setShowSaveRouteModal(false)}
-              className="absolute top-4 right-4 text-[#888888] hover:text-[#171717] p-1 rounded-md hover:bg-[#fafafa] transition-colors"
-            >
-              <X className="w-4 h-4" />
-            </button>
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 bg-[#fafafa] border border-[#eaeaea] rounded-lg flex items-center justify-center">
-                <RouteIcon className="w-4 h-4 text-[#171717]" />
-              </div>
-              <div>
-                <h2 className="text-base font-semibold text-[#171717] tracking-tight">
-                  {t('saveRouteModalTitle')}
-                </h2>
-                <p className="text-[11px] font-mono tabular-nums text-[#666666]">
-                  {drawingPreviewWaypoints.length} pkt · {drawingPreviewDistanceKm.toFixed(2)} km
-                </p>
-              </div>
-            </div>
-
-            <p className="text-xs text-[#666666] leading-relaxed">
-              {drawingTargetUid && trackers.some(tr => tr.uid === drawingTargetUid)
-                ? t('saveRouteModalDescTarget')
-                : t('saveRouteModalDescCollection')}
-            </p>
-
-            <div>
-              <label className="text-[11px] font-medium text-[#666666] mb-1.5 block">
-                {t('labelRouteName')}
-              </label>
-              <input
-                type="text"
-                autoFocus
-                value={saveRouteNameInput}
-                onChange={(e) => setSaveRouteNameInput(e.target.value)}
-                placeholder={t('placeholderRouteName')}
-                className="w-full bg-white border border-[#eaeaea] rounded-md px-3 py-2 text-xs text-[#171717] focus:border-[#171717] focus:ring-2 focus:ring-black/5 outline-none"
-              />
-            </div>
-
-            <div className="flex gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={() => setShowSaveRouteModal(false)}
-                className="px-4 py-2 bg-white hover:bg-[#fafafa] border border-[#eaeaea] text-[#171717] font-medium text-xs rounded-md transition-colors whitespace-nowrap"
-              >
-                {t('btnCancel')}
-              </button>
-              <button
-                type="submit"
-                className="flex-1 py-2 bg-[#171717] hover:bg-[#2e2e2e] text-white font-medium text-xs rounded-md transition-colors whitespace-nowrap"
-              >
-                {t('btnConfirmSaveRoute')}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      <SaveRouteModal
+        open={showSaveRouteModal}
+        routeName={saveRouteNameInput}
+        onChangeRouteName={setSaveRouteNameInput}
+        pointCount={drawingPreviewWaypoints.length}
+        distanceKm={drawingPreviewDistanceKm}
+        hasTargetTracker={Boolean(drawingTargetUid && trackers.some((tr) => tr.uid === drawingTargetUid))}
+        isEditing={Boolean(editingRouteId)}
+        onConfirm={handleConfirmSaveRoute}
+        onClose={() => setShowSaveRouteModal(false)}
+        labels={{
+          saveRouteModalTitle: t('saveRouteModalTitle'),
+          saveRouteModalTitleEdit: t('saveRouteModalTitleEdit'),
+          saveRouteModalDescTarget: t('saveRouteModalDescTarget'),
+          saveRouteModalDescCollection: t('saveRouteModalDescCollection'),
+          saveRouteModalDescEdit: t('saveRouteModalDescEdit'),
+          labelRouteName: t('labelRouteName'),
+          placeholderRouteName: t('placeholderRouteName'),
+          btnCancel: t('btnCancel'),
+          btnConfirmSaveRoute: t('btnConfirmSaveRoute'),
+          btnConfirmEditRoute: t('btnConfirmEditRoute')
+        }}
+      />
 
       {/* SHARE MODAL */}
-      {showShareModal && (
-        <div className="fixed inset-0 z-[4000] bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-4">
-            <div className="bg-white border border-[#eaeaea] max-w-md w-full rounded-xl shadow-[0_20px_60px_rgba(0,0,0,0.16)] p-6 relative">
-                <button onClick={() => setShowShareModal(false)} className="absolute top-4 right-4 text-[#888888] hover:text-[#171717] p-1 rounded-md hover:bg-[#fafafa] transition-colors">
-                    <X className="w-4 h-4" />
-                </button>
-                <div className="flex items-center gap-3 mb-3">
-                    <div className="w-9 h-9 bg-[#fafafa] border border-[#eaeaea] rounded-lg flex items-center justify-center">
-                        <LinkIcon className="w-4 h-4 text-[#171717]" />
-                    </div>
-                    <h2 className="text-base font-semibold text-[#171717] tracking-tight">{t('shareModalTitle')}</h2>
-                </div>
-                <p className="text-xs text-[#666666] mb-4 leading-relaxed">{t('shareModalDesc')}</p>
-                <div className="mb-5">
-                    <label className="text-[11px] font-medium text-[#666666] mb-1.5 block">{t('labelShareUrl')}</label>
-                    <input 
-                        type="text" 
-                        readOnly 
-                        value={shareUrl}
-                        className="w-full bg-[#fafafa] border border-[#eaeaea] rounded-md px-3 py-2 text-xs text-[#171717] font-mono focus:border-[#171717] outline-none select-all"
-                        onClick={(e) => e.currentTarget.select()}
-                    />
-                </div>
-                <div className="flex gap-2.5">
-                    <button onClick={copyShareLink} className="flex-1 py-2 bg-[#171717] hover:bg-[#2e2e2e] text-white font-medium text-xs rounded-md flex items-center justify-center gap-2 transition-colors whitespace-nowrap">
-                        <Copy className="w-3.5 h-3.5" /> {t('btnCopy')}
-                    </button>
-                    <button onClick={() => setShowShareModal(false)} className="px-4 py-2 bg-white hover:bg-[#fafafa] border border-[#eaeaea] text-[#171717] font-medium text-xs rounded-md transition-colors whitespace-nowrap">
-                        {t('btnClose')}
-                    </button>
-                </div>
-            </div>
-        </div>
-      )}
+      <ShareModal
+        open={showShareModal}
+        shareUrl={shareUrl}
+        onCopy={copyShareLink}
+        onClose={() => setShowShareModal(false)}
+        labels={{
+          shareModalTitle: t('shareModalTitle'),
+          shareModalDesc: t('shareModalDesc'),
+          labelShareUrl: t('labelShareUrl'),
+          btnCopy: t('btnCopy'),
+          btnClose: t('btnClose')
+        }}
+      />
 
       {/* DIAGNOSTIC ACTIVE OVERLAY BANNER */}
       {testModeActive && (
-          <div className="absolute top-0 left-0 right-0 z-[3000] bg-[#171717] text-white px-4 py-2.5 flex justify-between items-center border-b border-black/10 shadow-md">
-              <div className="flex items-center gap-2.5 text-xs font-medium min-w-0">
-                  <ShieldAlert className="w-4 h-4 text-[#0070f3] shrink-0" />
-                  <span className="whitespace-nowrap">{t('diagActiveTitle')}</span>
-                  <span className="text-[#888888]">·</span>
-                  <span className="font-mono text-[11px] text-zinc-300 truncate">{config.serverUrl} ({config.deviceId})</span>
-              </div>
-              <button 
-                  onClick={handleToggleTestMode}
-                  className="px-3 py-1 bg-white text-[#171717] font-medium text-xs rounded-md hover:bg-zinc-100 transition-colors whitespace-nowrap shrink-0"
-              >
-                  {t('btnStopTest')}
-              </button>
+        <div
+          className={cn(
+            'absolute top-0 left-0 right-0 bg-[#171717] text-white px-4 py-2.5 flex justify-between items-center border-b border-black/10 shadow-md',
+            UI_TOKENS.zIndex.diagnosticBanner
+          )}
+        >
+          <div className="flex items-center gap-2.5 text-xs font-medium min-w-0">
+            <ShieldAlert className="w-4 h-4 text-[#0070f3] shrink-0" />
+            <span className="whitespace-nowrap">{t('diagActiveTitle')}</span>
+            <span className="text-[#888888]">·</span>
+            <span className="font-mono text-[11px] text-zinc-300 truncate">
+              {config.serverUrl} ({config.deviceId})
+            </span>
           </div>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={handleToggleTestMode}
+            className="px-3 bg-white text-[#171717] hover:bg-zinc-100 border-transparent"
+          >
+            {t('btnStopTest')}
+          </Button>
+        </div>
       )}
 
       {/* SIDEBAR / CONTROL PANEL */}
-      <div className={`w-full md:w-[440px] shrink-0 flex flex-col bg-white border-r border-[#eaeaea] z-10 transition-opacity ${testModeActive ? 'opacity-25 pointer-events-none' : 'opacity-100'}`}>
-        
+      <div
+        className={cn(
+          'w-full md:w-[440px] shrink-0 flex flex-col bg-white border-r border-[#eaeaea] z-10 transition-opacity',
+          testModeActive ? 'opacity-25 pointer-events-none' : 'opacity-100'
+        )}
+      >
         {/* Top Bar */}
         <div className="h-14 px-4 border-b border-[#eaeaea] bg-white flex justify-between items-center shrink-0 relative z-30">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-7 h-7 flex items-center justify-center shrink-0">
-              <img src="/assets/aistudio/obraz_615bab60.png" alt="Horyzont GPX" className="w-full h-full object-contain" />
+              <img
+                src="/assets/aistudio/obraz_615bab60.png"
+                alt="Horyzont GPX"
+                className="w-full h-full object-contain"
+              />
             </div>
             <div className="flex items-center gap-2 min-w-0">
               <h1 className="text-lg font-semibold tracking-tight text-[#171717] whitespace-nowrap leading-none">
@@ -1430,150 +1407,127 @@ const App: React.FC = () => {
               <span className="text-xs text-[#666666] font-mono truncate">OsmAnd</span>
             </div>
           </div>
-          
+
           <div className="flex items-center gap-1.5 shrink-0">
-            <div className="relative group">
-              <button
+            <HintTooltip
+              title={t('hintShowTutorial')}
+              side="bottom"
+              align="right"
+              icon={<HelpCircle className="w-3.5 h-3.5 text-[#60a5fa] shrink-0" />}
+            >
+              <Button
+                variant="outline"
+                size="iconSm"
                 onClick={startTour}
                 aria-label={t('hintShowTutorial')}
-                className="p-1.5 rounded-md border border-[#eaeaea] bg-white hover:bg-[#fafafa] hover:border-[#d4d4d8] text-[#666666] hover:text-[#171717] transition-colors flex items-center justify-center"
+                className="text-[#666666] hover:text-[#171717]"
               >
                 <HelpCircle className="w-4 h-4" />
-              </button>
-              <div className="pointer-events-none opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-150 absolute top-full right-0 mt-2.5 z-[100]">
-                <div className="relative bg-[#171717] text-white px-4 py-2.5 rounded-lg shadow-[0_12px_32px_rgba(0,0,0,0.25)] border border-black/10 flex items-center gap-2 whitespace-nowrap">
-                  <HelpCircle className="w-4 h-4 text-[#60a5fa] shrink-0" />
-                  <span className="text-sm font-semibold tracking-tight">{t('hintShowTutorial')}</span>
-                  <div className="absolute -top-1.5 right-2.5 w-3 h-3 bg-[#171717] rotate-45" />
-                </div>
-              </div>
-            </div>
-            <button 
-                onClick={toggleLanguage}
-                className="px-2.5 py-1.5 rounded-md border border-[#eaeaea] bg-white hover:bg-[#fafafa] text-[#666666] hover:text-[#171717] transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                title={lang === 'pl' ? "Switch to English" : "Przełącz na polski"}
+              </Button>
+            </HintTooltip>
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={toggleLanguage}
+              className="px-2.5 py-1.5 text-[#666666] hover:text-[#171717]"
+              title={lang === 'pl' ? 'Switch to English' : 'Przełącz na polski'}
             >
-                <Languages className="w-3.5 h-3.5" />
-                <span className="text-[11px] font-mono font-medium uppercase">{lang}</span>
-            </button>
+              <Languages className="w-3.5 h-3.5" />
+              <span className="text-[11px] font-mono font-medium uppercase">{lang}</span>
+            </Button>
           </div>
         </div>
 
         {/* Segmented Navigation Tabs */}
         <div className="px-4 py-2.5 border-b border-[#eaeaea] bg-[#fafafa] shrink-0">
-          <div className="grid grid-cols-4 gap-1 p-1 bg-[#f4f4f5] border border-[#eaeaea] rounded-lg">
-            <button 
-              id="tour-fleet-tab"
-              onClick={() => setActiveTab('fleet')}
-              className={`px-2 py-1.5 text-xs font-medium rounded-md transition-all flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-                activeTab === 'fleet' 
-                  ? 'bg-white text-[#171717] shadow-[0_1px_2px_rgba(0,0,0,0.06)]' 
-                  : 'text-[#666666] hover:text-[#171717]'
-              }`}
-            >
-              <Users className="w-3.5 h-3.5 shrink-0" />
-              <span>{t('tabFleet')}</span>
-              <span className="font-mono tabular-nums text-[10px] text-[#888888]">{trackers.length}</span>
-            </button>
-            <button 
-              onClick={() => setActiveTab('routes')}
-              className={`px-2 py-1.5 text-xs font-medium rounded-md transition-all flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-                activeTab === 'routes' 
-                  ? 'bg-white text-[#171717] shadow-[0_1px_2px_rgba(0,0,0,0.06)]' 
-                  : 'text-[#666666] hover:text-[#171717]'
-              }`}
-            >
-              <RouteIcon className="w-3.5 h-3.5 shrink-0" />
-              <span>{t('tabRoutes')}</span>
-              {savedRoutes.length > 0 && (
-                <span className="font-mono tabular-nums text-[10px] text-[#888888]">{savedRoutes.length}</span>
-              )}
-            </button>
-            <button 
-              id="tour-server-config"
-              onClick={() => setActiveTab('config')}
-              className={`px-2 py-1.5 text-xs font-medium rounded-md transition-all flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-                activeTab === 'config' 
-                  ? 'bg-white text-[#171717] shadow-[0_1px_2px_rgba(0,0,0,0.06)]' 
-                  : 'text-[#666666] hover:text-[#171717]'
-              }`}
-            >
-              <Settings className="w-3.5 h-3.5 shrink-0" />
-              <span>{t('tabServer')}</span>
-            </button>
-            <button 
-               onClick={() => setActiveTab('logs')}
-               className={`px-2 py-1.5 text-xs font-medium rounded-md transition-all flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
-                 activeTab === 'logs' 
-                   ? 'bg-white text-[#171717] shadow-[0_1px_2px_rgba(0,0,0,0.06)]' 
-                   : 'text-[#666666] hover:text-[#171717]'
-               }`}
-            >
-              <Terminal className="w-3.5 h-3.5 shrink-0" />
-              <span>{t('tabLogs')}</span>
-              {logs.length > 0 && (
-                <span className="font-mono tabular-nums text-[10px] text-[#888888]">{logs.length}</span>
-              )}
-            </button>
-          </div>
+          <SegmentedTabs
+            value={activeTab}
+            onChange={setActiveTab}
+            items={[
+              {
+                id: 'fleet',
+                elementId: 'tour-fleet-tab',
+                label: t('tabFleet'),
+                icon: <Users className="w-3.5 h-3.5 shrink-0" />,
+                badge: trackers.length
+              },
+              {
+                id: 'routes',
+                label: t('tabRoutes'),
+                icon: <RouteIcon className="w-3.5 h-3.5 shrink-0" />,
+                badge: savedRoutes.length > 0 ? savedRoutes.length : undefined
+              },
+              {
+                id: 'config',
+                elementId: 'tour-server-config',
+                label: t('tabServer'),
+                icon: <Settings className="w-3.5 h-3.5 shrink-0" />
+              },
+              {
+                id: 'logs',
+                label: t('tabLogs'),
+                icon: <Terminal className="w-3.5 h-3.5 shrink-0" />,
+                badge: logs.length > 0 ? logs.length : undefined
+              }
+            ]}
+          />
         </div>
 
         {/* Scrollable Content Area */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-[#fafafa]">
-          
           {/* FLEET MANAGEMENT TAB */}
           {activeTab === 'fleet' && (
             <div className="space-y-3.5">
               <div className="flex justify-between items-center gap-2">
                 <div className="min-w-0">
-                  <h2 className="text-sm font-semibold text-[#171717] tracking-tight">
-                    {t('fleetTitle')}
-                  </h2>
-                  <p className="text-xs text-[#666666] mt-0.5">{t('fleetSubtitle')}</p>
+                  <CardTitle>{t('fleetTitle')}</CardTitle>
+                  <CardDescription className="mt-0.5">{t('fleetSubtitle')}</CardDescription>
                 </div>
-                <button 
+                <Button
+                  variant="primary"
+                  size="sm"
                   onClick={addTracker}
                   disabled={trackers.length >= 10}
-                  className="flex items-center gap-1.5 bg-[#171717] hover:bg-[#2e2e2e] disabled:opacity-40 text-white px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5" /> {t('btnAddTracker')}
-                </button>
+                </Button>
               </div>
 
               {/* Synchronized Global Prefix & Suffix + Quick Settings Export/Import */}
-              <div id="tour-fleet-prefix" className="bg-white p-3.5 rounded-lg border border-[#eaeaea] space-y-3 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+              <Card id="tour-fleet-prefix" className="p-3.5 space-y-3">
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
-                    <label className="text-[11px] text-[#666666] font-medium block mb-1">{t('labelGlobalPrefix')}</label>
-                    <input 
+                    <FieldLabel>{t('labelGlobalPrefix')}</FieldLabel>
+                    <Input
                       type="text"
+                      mono
                       value={globalPrefix}
                       onChange={(e) => handleGlobalPrefixChange(e.target.value)}
                       placeholder={t('placeholderPrefix')}
-                      className="w-full bg-white border border-[#eaeaea] rounded-md px-2.5 py-1.5 text-xs font-mono text-[#171717] placeholder:text-[#a1a1aa] focus:border-[#171717] focus:ring-2 focus:ring-black/5 outline-none transition-colors"
                     />
                   </div>
                   <div>
-                    <label className="text-[11px] text-[#666666] font-medium block mb-1">{t('labelGlobalSuffix')}</label>
-                    <input 
+                    <FieldLabel>{t('labelGlobalSuffix')}</FieldLabel>
+                    <Input
                       type="text"
+                      mono
                       value={globalSuffix}
                       onChange={(e) => handleGlobalSuffixChange(e.target.value)}
                       placeholder={t('placeholderSuffix')}
-                      className="w-full bg-white border border-[#eaeaea] rounded-md px-2.5 py-1.5 text-xs font-mono text-[#171717] placeholder:text-[#a1a1aa] focus:border-[#171717] focus:ring-2 focus:ring-black/5 outline-none transition-colors"
                     />
                   </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2.5 pt-2.5 border-t border-[#eaeaea]">
-                  <button
+                  <Button
+                    variant="outline"
+                    size="sm"
                     onClick={handleExportSettings}
-                    className="py-1.5 px-2.5 bg-white hover:bg-[#fafafa] border border-[#eaeaea] rounded-md text-xs font-medium text-[#171717] flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
                     title={t('titleExportJson')}
                   >
                     <Download className="w-3.5 h-3.5 text-[#666666]" />
                     {t('btnExportJson')}
-                  </button>
+                  </Button>
                   <label className="py-1.5 px-2.5 bg-white hover:bg-[#fafafa] border border-[#eaeaea] rounded-md text-xs font-medium text-[#171717] flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap">
                     <FileJson className="w-3.5 h-3.5 text-[#0070f3]" />
                     {t('btnImportJson')}
@@ -1585,233 +1539,58 @@ const App: React.FC = () => {
                     />
                   </label>
                 </div>
-              </div>
+              </Card>
 
               {/* Tracker Cards List */}
               <div className="space-y-2.5">
                 {trackers.map((tracker, idx) => {
-                  const isSelected = selectedTrackerUid === tracker.uid;
-                  const isCollapsed = Boolean(tracker.isCollapsed);
-
-                  if (isCollapsed) {
-                    return (
-                      <div
-                        key={tracker.uid}
-                        id={idx === 0 ? 'tour-first-tracker' : undefined}
-                        onClick={() => setSelectedTrackerUid(prev => prev === tracker.uid ? null : tracker.uid)}
-                        className={`border rounded-lg px-3 py-2.5 flex items-center justify-between gap-2.5 transition-all duration-150 cursor-pointer ${
-                          isSelected
-                            ? 'bg-white border-[#171717] -translate-x-0.5 -translate-y-0.5 shadow-[3px_3px_0px_0px_#000000]'
-                            : 'bg-white border-[#eaeaea] hover:border-[#d4d4d8] shadow-[0_1px_2px_rgba(0,0,0,0.03)]'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 min-w-0 flex-1">
-                          <div
-                            className="w-2.5 h-2.5 rounded-full flex-shrink-0 ring-2 ring-white shadow-sm"
-                            style={{ backgroundColor: tracker.color }}
-                          />
-                          <span className="text-xs font-medium text-[#171717] truncate">
-                            {tracker.name || tracker.id}
-                          </span>
-                          <span className="text-[#d4d4d8] shrink-0">·</span>
-                          <span className={`text-[11px] font-medium whitespace-nowrap shrink-0 ${tracker.isRunning ? 'text-[#0070f3]' : 'text-[#666666]'}`}>
-                            {tracker.isRunning ? t('statusTransmittingLower') : (tracker.route.length > 0 ? t('statusReady') : t('statusNoRoute'))}
-                          </span>
-                          <span className="text-[11px] font-mono tabular-nums text-[#888888] whitespace-nowrap shrink-0">
-                            {tracker.currentIndex}/{tracker.route.length}
-                          </span>
-                        </div>
-
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            onClick={(e) => { e.stopPropagation(); toggleTrackerRunning(tracker.uid); }}
-                            disabled={tracker.route.length === 0}
-                            className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1 transition-colors whitespace-nowrap ${
-                              tracker.isRunning
-                                ? 'bg-amber-50 border border-amber-200 text-amber-700 hover:bg-amber-100'
-                                : 'bg-[#171717] hover:bg-[#2e2e2e] text-white disabled:opacity-40'
-                            }`}
-                          >
-                            {tracker.isRunning ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                            {tracker.isRunning ? t('btnPause') : t('btnStart')}
-                          </button>
-
-                          <button
-                            onClick={(e) => { e.stopPropagation(); toggleTrackerCollapsed(tracker.uid); }}
-                            className="text-[#888888] hover:text-[#171717] p-1 rounded-md hover:bg-[#fafafa] transition-colors"
-                            title={t('titleExpandCard')}
-                          >
-                            <ChevronDown className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  }
-
+                  const linkedSavedRoute = tracker.savedRouteId
+                    ? savedRoutes.find((r) => r.id === tracker.savedRouteId)
+                    : undefined;
                   return (
-                    <div 
+                    <TrackerCard
                       key={tracker.uid}
-                      id={idx === 0 ? 'tour-first-tracker' : undefined}
-                      onClick={() => setSelectedTrackerUid(prev => prev === tracker.uid ? null : tracker.uid)}
-                      className={`border rounded-lg p-3.5 space-y-3 relative transition-all duration-150 cursor-pointer ${
-                        isSelected 
-                          ? 'bg-white border-[#171717] -translate-x-0.5 -translate-y-0.5 shadow-[3px_3px_0px_0px_#000000]' 
-                          : 'bg-white border-[#eaeaea] hover:border-[#d4d4d8] shadow-[0_1px_2px_rgba(0,0,0,0.03)]'
-                      }`}
-                    >
-                      {/* Top Row: Color dot, Name, ID, Collapse, Delete */}
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 flex-1 min-w-0">
-                          <div 
-                            className="w-2.5 h-2.5 rounded-full flex-shrink-0 ring-2 ring-white shadow-sm" 
-                            style={{ backgroundColor: tracker.color }} 
-                          />
-                          <input 
-                            type="text"
-                            value={tracker.name}
-                            onChange={(e) => updateTrackerField(tracker.uid, 'name', e.target.value)}
-                            onClick={(e) => e.stopPropagation()}
-                            className="bg-[#fafafa] focus:bg-white border border-[#eaeaea] focus:border-[#171717] rounded-md px-2 py-1 text-xs font-medium text-[#171717] w-28 outline-none transition-colors"
-                            placeholder={t('placeholderTrackerName')}
-                          />
-                          <div className="flex items-center gap-1.5 flex-1 min-w-0">
-                            <span className="text-[11px] text-[#888888] font-mono shrink-0">ID</span>
-                            <input 
-                              type="text"
-                              value={tracker.id}
-                              onChange={(e) => updateTrackerField(tracker.uid, 'id', e.target.value)}
-                              onClick={(e) => e.stopPropagation()}
-                              className="bg-[#fafafa] focus:bg-white border border-[#eaeaea] focus:border-[#171717] rounded-md px-2 py-1 text-xs font-mono text-[#171717] w-full outline-none transition-colors"
-                              placeholder={t('placeholderDeviceId')}
-                            />
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-0.5 shrink-0">
-                          <button
-                            onClick={(e) => { e.stopPropagation(); handleStartDrawing(tracker.uid); }}
-                            className={`px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap ${
-                              isDrawingMode && drawingTargetUid === tracker.uid
-                                ? 'bg-[#171717] text-white'
-                                : 'text-[#171717] bg-[#fafafa] hover:bg-[#f4f4f5] border border-[#eaeaea]'
-                            }`}
-                            title={t('btnDrawRoute')}
-                          >
-                            <Pencil className="w-3 h-3" />
-                            <span className="hidden sm:inline">{t('btnDrawRoute')}</span>
-                          </button>
-                          <button
-                            onClick={(e) => { e.stopPropagation(); toggleTrackerCollapsed(tracker.uid); }}
-                            className="text-[#888888] hover:text-[#171717] p-1.5 rounded-md hover:bg-[#fafafa] transition-colors"
-                            title={t('titleCollapseCard')}
-                          >
-                            <ChevronUp className="w-3.5 h-3.5" />
-                          </button>
-                          <button 
-                            onClick={(e) => { e.stopPropagation(); removeTracker(tracker.uid); }}
-                            className="text-[#888888] hover:text-red-600 p-1.5 rounded-md hover:bg-red-50 transition-colors"
-                            title={t('titleDeleteTracker')}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Route Selection & Speed per tracker */}
-                      <div className="grid grid-cols-12 gap-2">
-                        <div className="col-span-5">
-                          <label className="text-[11px] font-medium text-[#666666] block mb-1">{t('labelPresetGpx')}</label>
-                          <select 
-                            onChange={(e) => handleTrackerRouteSelect(tracker.uid, e.target.value)}
-                            onClick={(e) => e.stopPropagation()}
-                            value={tracker.savedRouteId ? `saved:${tracker.savedRouteId}` : (tracker.presetId || '')}
-                            className="w-full bg-white border border-[#eaeaea] hover:border-[#d4d4d8] rounded-md px-2 py-1.5 text-xs text-[#171717] outline-none focus:border-[#171717] transition-colors"
-                          >
-                            <option value="" disabled>{t('selectPlaceholder')}</option>
-                            {savedRoutes.length > 0 && (
-                              <optgroup label={t('savedRoutesGroupLabel')}>
-                                {savedRoutes.map(sr => (
-                                  <option key={sr.id} value={`saved:${sr.id}`}>
-                                    ★ {sr.name}
-                                  </option>
-                                ))}
-                              </optgroup>
-                            )}
-                            {PRESET_ROUTES.map(p => (
-                              <option key={p.id} value={p.id}>{p.name[lang]}</option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <div className="col-span-4">
-                          <label className="text-[11px] font-medium text-[#666666] block mb-1 truncate">
-                            {tracker.gpxFileName ? tracker.gpxFileName : t('labelCustomGpx')}
-                          </label>
-                          <div
-                            onClick={(e) => e.stopPropagation()}
-                            className="relative overflow-hidden bg-white border border-[#eaeaea] hover:border-[#171717] hover:bg-[#fafafa] rounded-md px-2 py-1.5 text-center cursor-pointer transition-colors"
-                          >
-                            <input 
-                              type="file" 
-                              accept=".gpx"
-                              onChange={(e) => handleTrackerFileUpload(tracker.uid, e)}
-                              className="absolute inset-0 opacity-0 cursor-pointer"
-                            />
-                            <span className="text-xs font-medium text-[#171717] flex items-center justify-center gap-1 whitespace-nowrap">
-                              <Upload className="w-3 h-3 text-[#666666] shrink-0" />
-                              <span className="truncate">{t('btnChooseFile')}</span>
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="col-span-3">
-                          <label className="text-[11px] font-medium text-[#666666] block mb-1 truncate" title={t('tooltipTrackerSpeed')}>
-                            {t('labelTrackerSpeed')}
-                          </label>
-                          <select
-                            value={tracker.speedMultiplier}
-                            onChange={(e) => updateTrackerField(tracker.uid, 'speedMultiplier', Number(e.target.value))}
-                            onClick={(e) => e.stopPropagation()}
-                            className="w-full bg-white border border-[#eaeaea] hover:border-[#d4d4d8] rounded-md px-1.5 py-1.5 text-xs font-mono text-[#171717] outline-none focus:border-[#171717] transition-colors"
-                          >
-                            {[0.5, 0.7, 1, 1.5, 2, 3, 5].map(mult => (
-                              <option key={mult} value={mult}>{mult}x</option>
-                            ))}
-                          </select>
-                        </div>
-                      </div>
-
-                      {/* Progress / Status / Individual Play */}
-                      <div className="flex items-center justify-between pt-2.5 border-t border-[#f0f0f0] text-xs gap-2">
-                        <div className="flex items-center gap-1.5 text-[11px] min-w-0">
-                          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${tracker.isRunning ? 'bg-[#0070f3]' : 'bg-[#d4d4d8]'}`} />
-                          <span className={`font-medium whitespace-nowrap ${tracker.isRunning ? 'text-[#0070f3]' : 'text-[#666666]'}`}>
-                            {tracker.isRunning ? t('statusTransmittingLower') : t('statusReady')}
-                          </span>
-                          <span className="text-[#d4d4d8]">·</span>
-                          <span className="font-mono tabular-nums text-[#171717] whitespace-nowrap">
-                            {tracker.currentIndex} / {tracker.route.length} pkt
-                          </span>
-                          <span className="text-[#d4d4d8]">·</span>
-                          <span className="font-mono tabular-nums text-[#888888] whitespace-nowrap">
-                            {tracker.battery}%
-                          </span>
-                        </div>
-
-                        <button 
-                          onClick={(e) => { e.stopPropagation(); toggleTrackerRunning(tracker.uid); }}
-                          disabled={tracker.route.length === 0}
-                          className={`px-3 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
-                            tracker.isRunning 
-                              ? 'bg-amber-50 border border-amber-200 text-amber-700 hover:bg-amber-100' 
-                              : 'bg-[#171717] hover:bg-[#2e2e2e] text-white disabled:opacity-40'
-                          }`}
-                        >
-                          {tracker.isRunning ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                          {tracker.isRunning ? t('btnPause') : t('btnStart')}
-                        </button>
-                      </div>
-                    </div>
+                      tracker={tracker}
+                      index={idx}
+                      isSelected={selectedTrackerUid === tracker.uid}
+                      isDrawingTarget={isDrawingMode && drawingTargetUid === tracker.uid}
+                      savedRoutes={savedRoutes}
+                      lang={lang}
+                      onSelect={() =>
+                        setSelectedTrackerUid((prev) => (prev === tracker.uid ? null : tracker.uid))
+                      }
+                      onToggleRunning={() => toggleTrackerRunning(tracker.uid)}
+                      onToggleCollapsed={() => toggleTrackerCollapsed(tracker.uid)}
+                      onStartDrawing={() => handleStartDrawing(tracker.uid)}
+                      onEditSavedRoute={
+                        linkedSavedRoute ? () => handleEditSavedRoute(linkedSavedRoute) : undefined
+                      }
+                      onRemove={() => removeTracker(tracker.uid)}
+                      onUpdateField={(field, value) => updateTrackerField(tracker.uid, field, value)}
+                      onSelectRoute={(value) => handleTrackerRouteSelect(tracker.uid, value)}
+                      onUploadFile={(e) => handleTrackerFileUpload(tracker.uid, e)}
+                      labels={{
+                        statusTransmittingLower: t('statusTransmittingLower'),
+                        statusReady: t('statusReady'),
+                        statusNoRoute: t('statusNoRoute'),
+                        btnPause: t('btnPause'),
+                        btnStart: t('btnStart'),
+                        titleExpandCard: t('titleExpandCard'),
+                        titleCollapseCard: t('titleCollapseCard'),
+                        titleDeleteTracker: t('titleDeleteTracker'),
+                        placeholderTrackerName: t('placeholderTrackerName'),
+                        placeholderDeviceId: t('placeholderDeviceId'),
+                        btnDrawRoute: t('btnDrawRoute'),
+                        btnEditRoute: t('btnEditRoute'),
+                        labelPresetGpx: t('labelPresetGpx'),
+                        selectPlaceholder: t('selectPlaceholder'),
+                        savedRoutesGroupLabel: t('savedRoutesGroupLabel'),
+                        labelCustomGpx: t('labelCustomGpx'),
+                        btnChooseFile: t('btnChooseFile'),
+                        tooltipTrackerSpeed: t('tooltipTrackerSpeed'),
+                        labelTrackerSpeed: t('labelTrackerSpeed')
+                      }}
+                    />
                   );
                 })}
               </div>
@@ -1820,116 +1599,31 @@ const App: React.FC = () => {
 
           {/* CONFIG TAB */}
           {activeTab === 'config' && (
-            <div className="space-y-4">
-              <div className="bg-white border border-[#eaeaea] rounded-lg p-4 space-y-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-                <div>
-                  <h2 className="text-sm font-semibold text-[#171717] tracking-tight">{t('sectionServer')}</h2>
-                  <p className="text-xs text-[#666666] mt-0.5">{t('serverSectionSubtitle')}</p>
-                </div>
-
-                <div>
-                  <label className="flex items-center text-xs font-medium text-[#666666] mb-1.5">
-                      {t('labelServerUrl')}
-                      <Tooltip text={t('tooltipServerUrl')} />
-                  </label>
-                  <input 
-                      type="text" 
-                      value={config.serverUrl}
-                      onChange={(e) => setConfig(prev => ({ ...prev, serverUrl: e.target.value }))}
-                      className="w-full bg-white border border-[#eaeaea] rounded-md px-3 py-2 text-xs text-[#171717] focus:border-[#171717] focus:ring-2 focus:ring-black/5 outline-none font-mono transition-colors"
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                   <div>
-                     <label className="flex items-center text-xs font-medium text-[#666666] mb-1.5">
-                         {t('labelInterval')}
-                         <Tooltip text={t('tooltipInterval')} />
-                     </label>
-                     <input 
-                       type="number" 
-                       value={config.interval}
-                       onChange={(e) => setConfig(prev => ({ ...prev, interval: Number(e.target.value) }))}
-                       className="w-full bg-white border border-[#eaeaea] rounded-md px-3 py-2 text-xs text-[#171717] font-mono tabular-nums focus:border-[#171717] focus:ring-2 focus:ring-black/5 outline-none transition-colors"
-                     />
-                   </div>
-                   <div>
-                     <label className="flex items-center text-xs font-medium text-[#666666] mb-1.5">
-                         {t('labelSpeed')}
-                         <Tooltip text={t('tooltipSpeed')} />
-                     </label>
-                     <input 
-                       type="number" 
-                       step="0.5"
-                       value={config.speedMultiplier}
-                       onChange={(e) => setConfig(prev => ({ ...prev, speedMultiplier: Number(e.target.value) }))}
-                       className="w-full bg-white border border-[#eaeaea] rounded-md px-3 py-2 text-xs text-[#171717] font-mono tabular-nums focus:border-[#171717] focus:ring-2 focus:ring-black/5 outline-none transition-colors"
-                     />
-                   </div>
-                </div>
-
-                <div id="tour-share-btn" className="grid grid-cols-2 gap-2.5 pt-2 border-t border-[#eaeaea]">
-                    <button 
-                        onClick={handleShareConfig}
-                        className="py-2 px-3 bg-white border border-[#eaeaea] hover:bg-[#fafafa] hover:border-[#d4d4d8] rounded-md flex items-center justify-center gap-1.5 transition-colors text-xs font-medium text-[#171717] whitespace-nowrap"
-                    >
-                        <Share2 className="w-3.5 h-3.5 text-[#666666]" />
-                        {t('btnShare')}
-                    </button>
-
-                    <button 
-                        onClick={handleToggleTestMode}
-                        className="py-2 px-3 bg-white border border-[#eaeaea] hover:bg-[#fafafa] hover:border-[#d4d4d8] rounded-md flex items-center justify-center gap-1.5 transition-colors text-xs font-medium text-[#171717] whitespace-nowrap"
-                    >
-                        <Radio className="w-3.5 h-3.5 text-[#0070f3]" />
-                        {t('btnDiagnostic')}
-                    </button>
-                </div>
-              </div>
-
-              {/* Settings Backup & Restore */}
-              <div className="bg-white border border-[#eaeaea] rounded-lg p-4 space-y-3 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-                <div className="flex items-center gap-2 text-sm font-semibold text-[#171717] tracking-tight">
-                  <FileJson className="w-4 h-4 text-[#0070f3]" />
-                  {t('backupTitle')}
-                </div>
-                <p className="text-xs text-[#666666] leading-relaxed">
-                  {t('backupDesc')}
-                </p>
-                <div className="grid grid-cols-2 gap-2.5 pt-1">
-                  <button
-                    onClick={handleExportSettings}
-                    className="py-2 px-3 bg-[#171717] hover:bg-[#2e2e2e] rounded-md text-xs font-medium text-white flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    {t('btnExportJson')}
-                  </button>
-                  <label className="py-2 px-3 bg-white hover:bg-[#fafafa] border border-[#eaeaea] hover:border-[#d4d4d8] rounded-md text-xs font-medium text-[#171717] flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap">
-                    <Upload className="w-3.5 h-3.5 text-[#666666]" />
-                    {t('btnImportJson')}
-                    <input
-                      type="file"
-                      accept=".json,application/json"
-                      onChange={handleImportSettings}
-                      className="hidden"
-                    />
-                  </label>
-                </div>
-              </div>
-
-              {/* Author Credit */}
-              <div className="pt-2 flex justify-center">
-                <a 
-                  href="https://github.com/spooky-bat" 
-                  target="_blank" 
-                  rel="noopener noreferrer" 
-                  className="group flex items-center gap-1.5 text-xs text-[#888888] hover:text-[#171717] transition-colors"
-                >
-                  <Github className="w-3.5 h-3.5" />
-                  <span className="font-medium">{t('authorCredit')}</span>
-                </a>
-              </div>
-            </div>
+            <ServerConfigTab
+              config={config}
+              onChangeConfig={setConfig}
+              onShareConfig={handleShareConfig}
+              onToggleTestMode={handleToggleTestMode}
+              onExportSettings={handleExportSettings}
+              onImportSettings={handleImportSettings}
+              labels={{
+                sectionServer: t('sectionServer'),
+                serverSectionSubtitle: t('serverSectionSubtitle'),
+                labelServerUrl: t('labelServerUrl'),
+                tooltipServerUrl: t('tooltipServerUrl'),
+                labelInterval: t('labelInterval'),
+                tooltipInterval: t('tooltipInterval'),
+                labelSpeed: t('labelSpeed'),
+                tooltipSpeed: t('tooltipSpeed'),
+                btnShare: t('btnShare'),
+                btnDiagnostic: t('btnDiagnostic'),
+                backupTitle: t('backupTitle'),
+                backupDesc: t('backupDesc'),
+                btnExportJson: t('btnExportJson'),
+                btnImportJson: t('btnImportJson'),
+                authorCredit: t('authorCredit')
+              }}
+            />
           )}
 
           {/* ROUTES COLLECTION TAB */}
@@ -1938,9 +1632,12 @@ const App: React.FC = () => {
               savedRoutes={savedRoutes}
               trackers={trackers}
               selectedTrackerUid={selectedTrackerUid}
+              canCreateTracker={trackers.length < 10}
               onStartDrawing={handleStartDrawing}
+              onEditRoute={handleEditSavedRoute}
               onRenameRoute={handleRenameSavedRoute}
               onAssignRouteToTracker={assignSavedRouteToTracker}
+              onCreateTrackerWithRoute={createTrackerWithSavedRoute}
               onDownloadRouteGpx={handleDownloadSavedRouteGpx}
               onDeleteRoute={handleDeleteSavedRoute}
               labels={{
@@ -1950,7 +1647,9 @@ const App: React.FC = () => {
                 routesEmptyTitle: t('routesEmptyTitle'),
                 routesEmptyDesc: t('routesEmptyDesc'),
                 ctxAssignToTracker: t('ctxAssignToTracker'),
+                ctxCreateTrackerWithRoute: t('ctxCreateTrackerWithRoute'),
                 ctxRightClickHint: t('ctxRightClickHint'),
+                btnEditRoute: t('btnEditRoute'),
                 btnDownloadGpx: t('btnDownloadGpx'),
                 btnDeleteRoute: t('btnDeleteRoute'),
                 shapeFreehand: t('shapeFreehand'),
@@ -1963,73 +1662,71 @@ const App: React.FC = () => {
 
           {/* LOGS TAB */}
           {activeTab === 'logs' && (
-             <div className="bg-white border border-[#eaeaea] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(0,0,0,0.03)] flex flex-col min-h-[280px]">
-                 <div className="flex justify-between items-center px-3.5 py-2.5 border-b border-[#eaeaea] bg-[#fafafa] text-xs">
-                     <span className="font-medium text-[#171717]">{t('labelConsole')}</span>
-                     <button onClick={() => setLogs([])} className="text-[#666666] hover:text-[#171717] font-medium transition-colors">{t('btnClear')}</button>
-                 </div>
-                 <div className="p-3 space-y-1.5 font-mono text-[11px] flex-1 overflow-y-auto">
-                   {logs.length === 0 && <div className="text-[#888888] text-center py-12 font-sans text-xs">{t('textNoLogs')}</div>}
-                   {logs.map(log => (
-                       <div key={log.id} className={`flex gap-2 break-all leading-relaxed ${
-                           log.type === 'error' ? 'text-red-600' : 
-                           log.type === 'success' ? 'text-emerald-700' : 'text-[#666666]'
-                       }`}>
-                           <span className="text-[#a1a1aa] tabular-nums whitespace-nowrap shrink-0">[{log.timestamp.toLocaleTimeString()}]</span>
-                           <span>{log.message}</span>
-                       </div>
-                   ))}
-                 </div>
-             </div>
+            <LogsTab
+              logs={logs}
+              onClearLogs={() => setLogs([])}
+              labels={{
+                labelConsole: t('labelConsole'),
+                btnClear: t('btnClear'),
+                textNoLogs: t('textNoLogs')
+              }}
+            />
           )}
-
         </div>
 
         {/* Master Footer Controls */}
         <div className="p-4 border-t border-[#eaeaea] bg-white z-20 space-y-3 shrink-0" id="tour-controls">
           <div>
-              <div className="flex justify-between text-xs mb-1.5">
-                  <span className="text-[#666666] font-medium">{t('labelGroupProgress')}</span>
-                  <span className="font-mono tabular-nums text-[#171717] font-medium">{currentWaypointsSum} / {totalWaypointsSum} pkt</span>
-              </div>
-              <div className="w-full bg-[#f4f4f5] h-1.5 rounded-full overflow-hidden">
-                  <div 
-                    className={`h-full transition-all duration-300 ease-out ${anyRunning ? 'bg-[#0070f3]' : 'bg-[#171717]'}`}
-                    style={{ width: `${totalWaypointsSum > 0 ? (currentWaypointsSum / totalWaypointsSum) * 100 : 0}%` }}
-                  />
-              </div>
+            <div className="flex justify-between text-xs mb-1.5">
+              <span className="text-[#666666] font-medium">{t('labelGroupProgress')}</span>
+              <span className="font-mono tabular-nums text-[#171717] font-medium">
+                {currentWaypointsSum} / {totalWaypointsSum} pkt
+              </span>
+            </div>
+            <div className="w-full bg-[#f4f4f5] h-1.5 rounded-full overflow-hidden">
+              <div
+                className={cn(
+                  'h-full transition-all duration-300 ease-out',
+                  anyRunning ? 'bg-[#0070f3]' : 'bg-[#171717]'
+                )}
+                style={{
+                  width: `${totalWaypointsSum > 0 ? (currentWaypointsSum / totalWaypointsSum) * 100 : 0}%`
+                }}
+              />
+            </div>
           </div>
 
           <div className="flex gap-2">
-            <button 
-                onClick={() => setConfig(prev => ({ ...prev, isLooping: !prev.isLooping }))}
-                className={`px-3 py-2 rounded-md border transition-colors flex items-center justify-center shrink-0 ${
-                    config.isLooping 
-                    ? 'bg-[#eff6ff] border-[#0070f3] text-[#0070f3]' 
-                    : 'bg-white border-[#eaeaea] text-[#666666] hover:text-[#171717] hover:bg-[#fafafa]'
-                }`}
-                title={t('btnLoop')}
+            <Button
+              variant={config.isLooping ? 'accentSoft' : 'outline'}
+              size="md"
+              onClick={() => setConfig((prev) => ({ ...prev, isLooping: !prev.isLooping }))}
+              className="px-3 py-2"
+              title={t('btnLoop')}
             >
-                <Repeat className="w-4 h-4" />
-            </button>
-            <button 
+              <Repeat className="w-4 h-4" />
+            </Button>
+            <Button
+              variant="primary"
+              size="md"
               onClick={anyRunning ? stopAllTrackers : startAllTrackers}
-              className={`flex-1 py-2 rounded-md font-medium text-xs flex items-center justify-center gap-2 transition-colors whitespace-nowrap ${
-                anyRunning 
-                  ? 'bg-amber-600 hover:bg-amber-700 text-white' 
-                  : 'bg-[#171717] hover:bg-[#2e2e2e] text-white'
-              }`}
+              className={cn(
+                'flex-1 py-2',
+                anyRunning && 'bg-amber-600 hover:bg-amber-700'
+              )}
             >
               {anyRunning ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
               {anyRunning ? t('btnStopAll') : t('btnStartAll')}
-            </button>
-            <button 
-                onClick={stopAllTrackers}
-                className="px-3.5 py-2 bg-white hover:bg-[#fafafa] border border-[#eaeaea] text-[#666666] hover:text-[#171717] rounded-md transition-colors shrink-0"
-                title={t('btnReset')}
+            </Button>
+            <Button
+              variant="outline"
+              size="md"
+              onClick={stopAllTrackers}
+              className="px-3.5 py-2 text-[#666666] hover:text-[#171717]"
+              title={t('btnReset')}
             >
-                <Square className="w-3.5 h-3.5" />
-            </button>
+              <Square className="w-3.5 h-3.5" />
+            </Button>
           </div>
         </div>
       </div>
@@ -2038,7 +1735,10 @@ const App: React.FC = () => {
       <div className="flex-1 min-h-[320px] relative bg-[#f5f5f5] transition-opacity opacity-100" id="tour-map-area">
         {(() => {
           const drawingTarget = drawingTargetUid
-            ? trackers.find(tr => tr.uid === drawingTargetUid) || null
+            ? trackers.find((tr) => tr.uid === drawingTargetUid) || null
+            : null;
+          const editingRoute = editingRouteId
+            ? savedRoutes.find((r) => r.id === editingRouteId) || null
             : null;
           const drawingColor = drawingTarget?.color || '#0070f3';
 
@@ -2049,7 +1749,7 @@ const App: React.FC = () => {
                 globalSpeedMultiplier={config.speedMultiplier}
                 focusedTrackerId={selectedTrackerUid}
                 onClearFocus={() => setSelectedTrackerUid(null)}
-                onSelectTracker={(uid) => setSelectedTrackerUid(prev => prev === uid ? null : uid)}
+                onSelectTracker={(uid) => setSelectedTrackerUid((prev) => (prev === uid ? null : uid))}
                 isDrawingMode={isDrawingMode}
                 drawingTool={drawingTool}
                 drawingSegments={drawingSegments}
@@ -2060,26 +1760,21 @@ const App: React.FC = () => {
                 onChangeDrawingSegments={setDrawingSegments}
                 onChangeSegmentDensityFactor={handleChangeSegmentDensityFactor}
                 onDeleteSegment={handleDeleteDrawingSegment}
+                drawingFitNonce={drawingFitNonce}
               />
 
               {/* Drawing Target Pill Banner */}
               {isDrawingMode && (
-                <div className="absolute top-4 left-14 z-[1100] bg-white/95 backdrop-blur-md border border-[#eaeaea] rounded-lg px-3 py-1.5 shadow-[0_4px_16px_rgba(0,0,0,0.08)] flex items-center gap-2 text-xs pointer-events-none">
-                  <span
-                    className="w-2.5 h-2.5 rounded-full shrink-0"
-                    style={{ backgroundColor: drawingColor }}
-                  />
-                  {drawingTarget ? (
-                    <>
-                      <span className="text-[#666666]">{t('drawModeBannerTarget')}</span>
-                      <span className="font-semibold text-[#171717]">
-                        {drawingTarget.name || drawingTarget.id}
-                      </span>
-                    </>
-                  ) : (
-                    <span className="font-medium text-[#171717]">{t('drawModeBannerCollection')}</span>
-                  )}
-                </div>
+                <DrawingTargetBanner
+                  color={drawingColor}
+                  targetName={drawingTarget ? drawingTarget.name || drawingTarget.id : null}
+                  editingRouteName={editingRoute ? editingRoute.name : null}
+                  labels={{
+                    drawModeBannerTarget: t('drawModeBannerTarget'),
+                    drawModeBannerCollection: t('drawModeBannerCollection'),
+                    drawModeBannerEdit: t('drawModeBannerEdit')
+                  }}
+                />
               )}
 
               {/* Floating Drawing Toolbar */}
@@ -2128,50 +1823,23 @@ const App: React.FC = () => {
             </>
           );
         })()}
-        
-        {/* Overlay Container: Status & HUD Logs */}
-        <div 
-             id="tour-status-panel" 
-             className="absolute top-4 right-4 flex flex-col gap-2 items-end pointer-events-none z-10 max-w-[340px]"
-        >
-            <div className="bg-white/95 backdrop-blur-md border border-[#eaeaea] px-3.5 py-2.5 rounded-lg shadow-[0_4px_16px_rgba(0,0,0,0.08)] flex items-center gap-4 pointer-events-auto">
-                <div className="flex flex-col gap-0.5">
-                    <div className="text-[10px] text-[#888888] uppercase tracking-wider font-medium">{t('hudActiveObjects')}</div>
-                    <div className="flex items-center gap-2">
-                        <span className={`w-2 h-2 rounded-full ${anyRunning ? 'bg-[#0070f3]' : 'bg-[#d4d4d8]'}`} />
-                        <span className="text-xs font-mono tabular-nums font-semibold text-[#171717] whitespace-nowrap">
-                            {runningCount} / {trackers.length}
-                        </span>
-                        <span className="text-xs text-[#666666] whitespace-nowrap">
-                            {anyRunning ? t('hudTransmitting') : t('hudIdle')}
-                        </span>
-                    </div>
-                </div>
-                <div className="w-px h-7 bg-[#eaeaea]" />
-                <div className="flex flex-col gap-0.5">
-                    <div className="text-[10px] text-[#888888] uppercase tracking-wider font-medium">{t('loopTitle')}</div>
-                    <div className="flex items-center gap-1.5">
-                        <Repeat className={`w-3 h-3 ${config.isLooping ? 'text-[#0070f3]' : 'text-[#a1a1aa]'}`} />
-                        <span className="text-xs font-medium text-[#171717] whitespace-nowrap">{config.isLooping ? t('on') : t('off')}</span>
-                    </div>
-                </div>
-            </div>
 
-            {/* HUD Logs */}
-            <div className="w-full flex flex-col items-end gap-1.5 font-mono">
-                {logs.slice(0, 4).map((log, index) => (
-                    <div 
-                        key={log.id} 
-                        style={{ opacity: Math.max(0.45, 1 - (index * 0.16)) }}
-                        className={`bg-white/92 backdrop-blur-sm border border-[#eaeaea] px-2.5 py-1 rounded-md shadow-sm text-[11px] font-medium text-right max-w-full truncate ${
-                            log.type === 'error' ? 'text-red-600' : log.type === 'success' ? 'text-emerald-700' : 'text-[#666666]'
-                        }`}
-                    >
-                        {log.message}
-                    </div>
-                ))}
-            </div>
-        </div>
+        {/* Overlay Container: Status & HUD Logs */}
+        <MapHudOverlay
+          anyRunning={anyRunning}
+          runningCount={runningCount}
+          totalTrackers={trackers.length}
+          isLooping={config.isLooping}
+          logs={logs}
+          labels={{
+            hudActiveObjects: t('hudActiveObjects'),
+            hudTransmitting: t('hudTransmitting'),
+            hudIdle: t('hudIdle'),
+            loopTitle: t('loopTitle'),
+            on: t('on'),
+            off: t('off')
+          }}
+        />
       </div>
     </div>
   );

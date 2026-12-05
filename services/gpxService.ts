@@ -50,13 +50,13 @@ export const calculateRouteDistanceKm = (waypoints: Waypoint[]): number => {
 };
 
 /**
- * Maps slider density level [1..100] to spacing in meters [250m .. 10m].
+ * Maps slider density level [1..100] to spacing in meters [5000m (5km) .. 100m].
  * Higher densityLevel = smaller spacing = more GPX points.
  */
 export const densityLevelToSpacingMeters = (densityLevel: number): number => {
   const clamped = Math.min(100, Math.max(1, densityLevel));
-  const spacing = 250 * Math.pow(10 / 250, (clamped - 1) / 99);
-  return Math.max(10, Math.round(spacing));
+  const spacing = 5000 * Math.pow(100 / 5000, (clamped - 1) / 99);
+  return Math.max(100, Math.round(spacing));
 };
 
 /**
@@ -304,6 +304,47 @@ export const inferShapeType = (segments: DrawingSegment[]): RouteShapeType => {
     if (only === 'freehand' || only === 'polyline' || only === 'ellipse') return only;
   }
   return 'mixed';
+};
+
+export const cloneDrawingSegments = (segments: DrawingSegment[]): DrawingSegment[] =>
+  segments.map((seg) => {
+    if (seg.type === 'freehand') {
+      return {
+        ...seg,
+        isFinished: true,
+        points: seg.points.map((pt) => ({ ...pt }))
+      };
+    }
+    if (seg.type === 'polyline') {
+      return {
+        ...seg,
+        isFinished: true,
+        vertices: seg.vertices.map((pt) => ({ ...pt }))
+      };
+    }
+    return {
+      ...seg,
+      center: { ...seg.center }
+    };
+  });
+
+export const waypointsToDrawingSegments = (waypoints: Waypoint[]): DrawingSegment[] => {
+  if (!waypoints || waypoints.length < 2) return [];
+  const points = waypoints.map((pt) => ({
+    lat: pt.lat,
+    lon: pt.lon,
+    ele: pt.ele ?? 75
+  }));
+  return [
+    {
+      id: `seg_edit_${Math.random().toString(36).slice(2, 9)}_${Date.now().toString(36)}`,
+      type: 'freehand',
+      points,
+      mode: points.length <= 25 ? 'click' : 'drag',
+      isFinished: true,
+      densityFactor: 1
+    }
+  ];
 };
 
 const escapeXml = (str: string): string =>

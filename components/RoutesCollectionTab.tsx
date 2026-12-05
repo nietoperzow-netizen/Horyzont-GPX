@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Download,
   Pencil,
@@ -9,14 +9,30 @@ import {
 } from 'lucide-react';
 import { SavedRoute, TrackerInstance } from '../types';
 import RouteSilhouette from './RouteSilhouette';
+import {
+  Badge,
+  Button,
+  Card,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  ContextMenu,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  Input,
+  StatusDot
+} from './ui';
 
 interface RoutesCollectionTabProps {
   savedRoutes: SavedRoute[];
   trackers: TrackerInstance[];
   selectedTrackerUid: string | null;
+  canCreateTracker: boolean;
   onStartDrawing: (targetTrackerUid: string | null) => void;
+  onEditRoute: (route: SavedRoute) => void;
   onRenameRoute: (routeId: string, newName: string) => void;
   onAssignRouteToTracker: (routeId: string, trackerUid: string) => void;
+  onCreateTrackerWithRoute: (routeId: string) => void;
   onDownloadRouteGpx: (route: SavedRoute) => void;
   onDeleteRoute: (routeId: string) => void;
   labels: {
@@ -26,7 +42,9 @@ interface RoutesCollectionTabProps {
     routesEmptyTitle: string;
     routesEmptyDesc: string;
     ctxAssignToTracker: string;
+    ctxCreateTrackerWithRoute: string;
     ctxRightClickHint: string;
+    btnEditRoute: string;
     btnDownloadGpx: string;
     btnDeleteRoute: string;
     shapeFreehand: string;
@@ -46,30 +64,17 @@ const RoutesCollectionTab: React.FC<RoutesCollectionTabProps> = ({
   savedRoutes,
   trackers,
   selectedTrackerUid,
+  canCreateTracker,
   onStartDrawing,
+  onEditRoute,
   onRenameRoute,
   onAssignRouteToTracker,
+  onCreateTrackerWithRoute,
   onDownloadRouteGpx,
   onDeleteRoute,
   labels
 }) => {
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
-
-  useEffect(() => {
-    if (!contextMenu) return;
-    const closeMenu = () => setContextMenu(null);
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeMenu();
-    };
-    window.addEventListener('click', closeMenu);
-    window.addEventListener('scroll', closeMenu, true);
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('click', closeMenu);
-      window.removeEventListener('scroll', closeMenu, true);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [contextMenu]);
 
   const shapeLabel = (shape: SavedRoute['shapeType']) => {
     switch (shape) {
@@ -87,8 +92,8 @@ const RoutesCollectionTab: React.FC<RoutesCollectionTabProps> = ({
   const handleCardContextMenu = (e: React.MouseEvent, routeId: string) => {
     e.preventDefault();
     e.stopPropagation();
-    const menuWidth = 228;
-    const menuHeight = Math.min(320, 48 + trackers.length * 40);
+    const menuWidth = 240;
+    const menuHeight = Math.min(380, 140 + trackers.length * 40);
     const x = Math.min(e.clientX, window.innerWidth - menuWidth - 12);
     const y = Math.min(e.clientY, window.innerHeight - menuHeight - 12);
     setContextMenu({
@@ -103,26 +108,20 @@ const RoutesCollectionTab: React.FC<RoutesCollectionTabProps> = ({
   return (
     <div className="space-y-3.5 relative">
       {/* Header */}
-      <div className="flex justify-between items-center gap-2">
+      <CardHeader>
         <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-[#171717] tracking-tight">
-            {labels.routesTabTitle}
-          </h2>
-          <p className="text-xs text-[#666666] mt-0.5">{labels.routesTabSubtitle}</p>
+          <CardTitle>{labels.routesTabTitle}</CardTitle>
+          <CardDescription className="mt-0.5">{labels.routesTabSubtitle}</CardDescription>
         </div>
-        <button
-          type="button"
-          onClick={() => onStartDrawing(selectedTrackerUid)}
-          className="flex items-center gap-1.5 bg-[#171717] hover:bg-[#2e2e2e] text-white px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0"
-        >
+        <Button variant="primary" size="sm" onClick={() => onStartDrawing(selectedTrackerUid)}>
           <Plus className="w-3.5 h-3.5" />
           <span>{labels.btnDrawNewRoute}</span>
-        </button>
-      </div>
+        </Button>
+      </CardHeader>
 
       {/* Empty State */}
       {savedRoutes.length === 0 ? (
-        <div className="bg-white border border-dashed border-[#d4d4d8] rounded-xl p-6 text-center space-y-3">
+        <Card dashed className="rounded-xl p-6 text-center space-y-3">
           <div className="w-10 h-10 rounded-lg bg-[#fafafa] border border-[#eaeaea] flex items-center justify-center mx-auto text-[#666666]">
             <RouteIcon className="w-5 h-5" />
           </div>
@@ -130,15 +129,11 @@ const RoutesCollectionTab: React.FC<RoutesCollectionTabProps> = ({
             <h3 className="text-xs font-semibold text-[#171717]">{labels.routesEmptyTitle}</h3>
             <p className="text-xs text-[#666666] leading-relaxed">{labels.routesEmptyDesc}</p>
           </div>
-          <button
-            type="button"
-            onClick={() => onStartDrawing(selectedTrackerUid)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#171717] hover:bg-[#2e2e2e] text-white rounded-md text-xs font-medium transition-colors"
-          >
+          <Button variant="primary" size="md" onClick={() => onStartDrawing(selectedTrackerUid)}>
             <Pencil className="w-3.5 h-3.5" />
             <span>{labels.btnDrawNewRoute}</span>
-          </button>
-        </div>
+          </Button>
+        </Card>
       ) : (
         <div className="space-y-2.5">
           <div className="text-[11px] text-[#888888] flex items-center justify-between px-0.5">
@@ -151,27 +146,44 @@ const RoutesCollectionTab: React.FC<RoutesCollectionTabProps> = ({
             const accent = assignedTracker?.color || '#171717';
 
             return (
-              <div
+              <Card
                 key={route.id}
                 onContextMenu={(e) => handleCardContextMenu(e, route.id)}
-                className="bg-white border border-[#eaeaea] hover:border-[#d4d4d8] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors group"
+                className="hover:border-[#d4d4d8] overflow-hidden group"
               >
                 {/* Track Silhouette SVG Canvas */}
-                <div className="bg-[#fafafa] border-b border-[#eaeaea] px-3 py-2 relative">
+                <div
+                  onDoubleClick={() => onEditRoute(route)}
+                  title={labels.btnEditRoute}
+                  className="bg-[#fafafa] border-b border-[#eaeaea] px-3 py-2 relative cursor-pointer"
+                >
                   <RouteSilhouette waypoints={route.route} accentColor={accent} />
-                  <span className="absolute top-2 right-2 text-[10px] font-medium px-1.5 py-0.5 rounded bg-white/90 border border-[#eaeaea] text-[#666666]">
+                  <Badge variant="outline" className="absolute top-2 right-2">
                     {shapeLabel(route.shapeType)}
-                  </span>
+                  </Badge>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onEditRoute(route);
+                    }}
+                    className="absolute bottom-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity bg-white/95 shadow-sm"
+                  >
+                    <Pencil className="w-3 h-3" />
+                    <span>{labels.btnEditRoute}</span>
+                  </Button>
                 </div>
 
                 {/* Card Footer: Inline Name, Metrics, Actions */}
                 <div className="p-3 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <input
+                    <Input
                       type="text"
                       value={route.name}
                       onChange={(e) => onRenameRoute(route.id, e.target.value)}
-                      className="flex-1 min-w-0 bg-transparent hover:bg-[#fafafa] focus:bg-white border border-transparent focus:border-[#171717] rounded px-1.5 py-1 -ml-1.5 text-xs font-semibold text-[#171717] outline-none transition-colors"
+                      variant="inlineGhost"
+                      className="flex-1 min-w-0 px-1.5 py-1 -ml-1.5 font-semibold"
                     />
                     <span className="text-[11px] font-mono tabular-nums text-[#666666] whitespace-nowrap shrink-0">
                       {route.route.length} pkt · {route.distanceKm.toFixed(2)} km
@@ -180,93 +192,130 @@ const RoutesCollectionTab: React.FC<RoutesCollectionTabProps> = ({
 
                   <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#f4f4f5]">
                     {selectedTracker ? (
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="xs"
                         onClick={() => onAssignRouteToTracker(route.id, selectedTracker.uid)}
-                        className="px-2.5 py-1 rounded-md bg-[#fafafa] hover:bg-[#f4f4f5] border border-[#eaeaea] text-[11px] font-medium text-[#171717] flex items-center gap-1.5 transition-colors truncate max-w-[200px]"
+                        className="px-2.5 truncate max-w-[180px]"
                         title={`${labels.ctxAssignToTracker}: ${selectedTracker.name || selectedTracker.id}`}
                       >
-                        <span
-                          className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: selectedTracker.color }}
-                        />
+                        <StatusDot color={selectedTracker.color} className="w-2 h-2" />
                         <span className="truncate">{selectedTracker.name || selectedTracker.id}</span>
-                      </button>
+                      </Button>
                     ) : (
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="xs"
                         onClick={(e) => handleCardContextMenu(e, route.id)}
-                        className="px-2.5 py-1 rounded-md bg-[#fafafa] hover:bg-[#f4f4f5] border border-[#eaeaea] text-[11px] font-medium text-[#666666] hover:text-[#171717] flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                        className="px-2.5 text-[#666666] hover:text-[#171717]"
                       >
                         <UserCheck className="w-3 h-3" />
                         <span>{labels.ctxAssignToTracker}</span>
-                      </button>
+                      </Button>
                     )}
 
                     <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
+                      <Button
+                        variant="ghost"
+                        size="iconSm"
+                        onClick={() => onEditRoute(route)}
+                        title={labels.btnEditRoute}
+                        aria-label={labels.btnEditRoute}
+                        className="border border-transparent hover:border-[#eaeaea] hover:bg-[#fafafa]"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="iconSm"
                         onClick={() => onDownloadRouteGpx(route)}
                         title={labels.btnDownloadGpx}
-                        className="p-1.5 rounded-md text-[#666666] hover:text-[#171717] hover:bg-[#fafafa] border border-transparent hover:border-[#eaeaea] transition-colors"
+                        className="border border-transparent hover:border-[#eaeaea] hover:bg-[#fafafa]"
                       >
                         <Download className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
+                      </Button>
+                      <Button
+                        variant="dangerGhost"
+                        size="iconSm"
                         onClick={() => onDeleteRoute(route.id)}
                         title={labels.btnDeleteRoute}
-                        className="p-1.5 rounded-md text-[#888888] hover:text-red-600 hover:bg-red-50 transition-colors"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      </Button>
                     </div>
                   </div>
                 </div>
-              </div>
+              </Card>
             );
           })}
         </div>
       )}
 
       {/* Right-Click Context Menu for Tracker Assignment */}
-      {contextMenu && (
-        <div
-          style={{ top: contextMenu.y, left: contextMenu.x }}
-          onClick={(e) => e.stopPropagation()}
-          className="fixed z-[4500] w-56 bg-white border border-[#eaeaea] rounded-lg shadow-[0_12px_32px_rgba(0,0,0,0.16)] py-1.5 text-xs"
+      <ContextMenu
+        open={Boolean(contextMenu)}
+        x={contextMenu?.x ?? 0}
+        y={contextMenu?.y ?? 0}
+        title={labels.ctxAssignToTracker}
+        onClose={() => setContextMenu(null)}
+        className="w-60"
+      >
+        <ContextMenuItem
+          onClick={() => {
+            if (contextMenu) {
+              const targetRoute = savedRoutes.find((r) => r.id === contextMenu.routeId);
+              if (targetRoute) {
+                onEditRoute(targetRoute);
+              }
+              setContextMenu(null);
+            }
+          }}
         >
-          <div className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#888888] border-b border-[#f4f4f5]">
-            {labels.ctxAssignToTracker}
-          </div>
-          <div className="max-h-60 overflow-y-auto py-1">
-            {trackers.map((tracker) => (
-              <button
-                key={tracker.uid}
-                type="button"
-                onClick={() => {
-                  onAssignRouteToTracker(contextMenu.routeId, tracker.uid);
-                  setContextMenu(null);
-                }}
-                className="w-full px-3 py-1.5 text-left hover:bg-[#fafafa] flex items-center justify-between gap-2 transition-colors"
-              >
-                <span className="flex items-center gap-2 min-w-0">
-                  <span
-                    className="w-2.5 h-2.5 rounded-full shrink-0"
-                    style={{ backgroundColor: tracker.color }}
-                  />
-                  <span className="font-medium text-[#171717] truncate">
-                    {tracker.name || tracker.id}
-                  </span>
-                </span>
-                <span className="text-[10px] font-mono text-[#888888] shrink-0 truncate max-w-[76px]">
-                  {tracker.id}
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
+          <span className="flex items-center gap-2 min-w-0 text-[#171717]">
+            <Pencil className="w-3.5 h-3.5 shrink-0 text-[#666666]" />
+            <span className="font-medium truncate">{labels.btnEditRoute}</span>
+          </span>
+        </ContextMenuItem>
+        <ContextMenuItem
+          disabled={!canCreateTracker}
+          onClick={() => {
+            if (contextMenu) {
+              onCreateTrackerWithRoute(contextMenu.routeId);
+              setContextMenu(null);
+            }
+          }}
+        >
+          <span className="flex items-center gap-2 min-w-0 text-[#0070f3]">
+            <Plus className="w-3.5 h-3.5 shrink-0" />
+            <span className="font-medium truncate">{labels.ctxCreateTrackerWithRoute}</span>
+          </span>
+          <span className="text-[10px] font-mono text-[#888888] shrink-0">
+            {trackers.length}/10
+          </span>
+        </ContextMenuItem>
+        {trackers.length > 0 && <ContextMenuSeparator />}
+        {trackers.map((tracker) => (
+          <ContextMenuItem
+            key={tracker.uid}
+            onClick={() => {
+              if (contextMenu) {
+                onAssignRouteToTracker(contextMenu.routeId, tracker.uid);
+                setContextMenu(null);
+              }
+            }}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <StatusDot color={tracker.color} />
+              <span className="font-medium text-[#171717] truncate">
+                {tracker.name || tracker.id}
+              </span>
+            </span>
+            <span className="text-[10px] font-mono text-[#888888] shrink-0 truncate max-w-[76px]">
+              {tracker.id}
+            </span>
+          </ContextMenuItem>
+        ))}
+      </ContextMenu>
     </div>
   );
 };

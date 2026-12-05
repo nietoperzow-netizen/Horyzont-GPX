@@ -7,6 +7,7 @@ import {
   haversineDistanceMeters,
   sampleSegment
 } from '../services/gpxService';
+import { MAP_INTERACTION_TOKENS } from './ui/tokens';
 
 interface SimulationMapProps {
   trackers: TrackerInstance[];
@@ -25,6 +26,7 @@ interface SimulationMapProps {
   onChangeDrawingSegments?: (segments: DrawingSegment[]) => void;
   onChangeSegmentDensityFactor?: (segmentId: string, factor: number) => void;
   onDeleteSegment?: (segmentId: string) => void;
+  drawingFitNonce?: number;
 }
 
 const escapeHtml = (value: string): string =>
@@ -38,12 +40,12 @@ const escapeHtml = (value: string): string =>
 const createSegmentId = (): string =>
   `seg_${Math.random().toString(36).slice(2, 9)}_${Date.now().toString(36)}`;
 
-const SNAP_THRESHOLD_PX = 16;
-const RING_SPACING_MULTIPLIER = 20;
-const RING_MIN_RATIO = 0.4; // 60% smaller than maximum
-const RING_RIM_HIT_TOLERANCE_PX = 8;
-const RING_MIN_INTERACTIVE_PX = 7;
-const DEFAULT_RING_HANDLE_ANGLE = -Math.PI / 4;
+const SNAP_THRESHOLD_PX = MAP_INTERACTION_TOKENS.snapThresholdPx;
+const RING_MIN_RADIUS_PX = MAP_INTERACTION_TOKENS.ringMinDiameterPx / 2; // 35px -> 70px diameter
+const RING_MAX_RADIUS_PX = MAP_INTERACTION_TOKENS.ringMaxDiameterPx / 2; // 75px -> 150px diameter
+const RING_RIM_HIT_TOLERANCE_PX = MAP_INTERACTION_TOKENS.ringRimHitTolerancePx;
+const RING_MIN_INTERACTIVE_PX = MAP_INTERACTION_TOKENS.ringMinInteractivePx;
+const DEFAULT_RING_HANDLE_ANGLE = MAP_INTERACTION_TOKENS.ringDefaultHandleAngleRad;
 
 const clampFactor = (factor: number): number =>
   Math.max(0.25, Math.min(3, Math.round(factor * 20) / 20));
@@ -53,40 +55,16 @@ const getEffectiveSpacingMeters = (baseSpacingMeters: number, factor: number): n
   return Math.max(3, baseSpacingMeters / safeFactor);
 };
 
-const getRingRadiusBoundsMeters = (
-  baseSpacingMeters: number
-): { minRadiusMeters: number; maxRadiusMeters: number } => {
-  // Previous minimum radius (at factor = 3) becomes the new maximum radius;
-  // new minimum radius is 60% smaller (40% of previous minimum).
-  const maxRadiusMeters = Math.max(3, baseSpacingMeters / 3) * RING_SPACING_MULTIPLIER;
-  const minRadiusMeters = maxRadiusMeters * RING_MIN_RATIO;
-  return { minRadiusMeters, maxRadiusMeters };
-};
-
-const getRingRadiusMeters = (baseSpacingMeters: number, factor: number): number => {
+const getRingRadiusPx = (factor: number): number => {
   const safeFactor = Math.max(0.25, Math.min(3, factor));
-  const { minRadiusMeters, maxRadiusMeters } = getRingRadiusBoundsMeters(baseSpacingMeters);
-  const t = (3 - safeFactor) / 2.75; // 0 at factor=3 (min diameter), 1 at factor=0.25 (max diameter)
-  return minRadiusMeters + t * (maxRadiusMeters - minRadiusMeters);
+  const t = (3 - safeFactor) / 2.75; // 0 at factor=3 (70px diameter), 1 at factor=0.25 (150px diameter)
+  return RING_MIN_RADIUS_PX + t * (RING_MAX_RADIUS_PX - RING_MIN_RADIUS_PX);
 };
 
-const ringMetersToFactor = (baseSpacingMeters: number, distMeters: number): number => {
-  const { minRadiusMeters, maxRadiusMeters } = getRingRadiusBoundsMeters(baseSpacingMeters);
-  const span = Math.max(0.01, maxRadiusMeters - minRadiusMeters);
-  const t = Math.max(0, Math.min(1, (distMeters - minRadiusMeters) / span));
+const ringPxToFactor = (distPx: number): number => {
+  const span = Math.max(1, RING_MAX_RADIUS_PX - RING_MIN_RADIUS_PX);
+  const t = Math.max(0, Math.min(1, (distPx - RING_MIN_RADIUS_PX) / span));
   return clampFactor(3 - t * 2.75);
-};
-
-const getGeographicRingRadiusPx = (
-  map: L.Map,
-  center: Waypoint,
-  radiusMeters: number
-): number => {
-  const centerPx = map.latLngToContainerPoint([center.lat, center.lon]);
-  const cosLat = Math.max(0.1, Math.cos((center.lat * Math.PI) / 180));
-  const eastLon = center.lon + (radiusMeters / (6371000 * cosLat)) * (180 / Math.PI);
-  const eastPx = map.latLngToContainerPoint([center.lat, eastLon]);
-  return Math.abs(eastPx.x - centerPx.x);
 };
 
 const getSegmentEndAnchor = (seg: DrawingSegment): Waypoint | null => {
@@ -125,7 +103,8 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
   onSelectSegment,
   onChangeDrawingSegments,
   onChangeSegmentDensityFactor,
-  onDeleteSegment
+  onDeleteSegment,
+  drawingFitNonce = 0
 }) => {
   const mapRef = useRef<L.Map | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -457,16 +436,12 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
         const endPt = getSegmentEndAnchor(seg);
         if (!endPt) continue;
 
-        const radiusMeters = getRingRadiusMeters(
-          drawingSpacingMetersRef.current,
-          seg.densityFactor ?? 1
-        );
-        const radiusPx = getGeographicRingRadiusPx(map, endPt, radiusMeters);
+        const radiusPx = getRingRadiusPx(seg.densityFactor ?? 1);
         if (radiusPx < RING_MIN_INTERACTIVE_PX) continue;
 
         const centerPx = map.latLngToContainerPoint([endPt.lat, endPt.lon]);
         const distToCenter = px.distanceTo(centerPx);
-        const innerSnapGuardPx = Math.min(SNAP_THRESHOLD_PX, Math.max(5, radiusPx * 0.45));
+        const innerSnapGuardPx = Math.min(SNAP_THRESHOLD_PX, Math.max(4, radiusPx * 0.45));
         // Keep the center key node reserved for endpoint snapping & drawing
         if (distToCenter <= innerSnapGuardPx) continue;
 
@@ -476,7 +451,8 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
           centerPx.y + radiusPx * Math.sin(handleAngle)
         );
 
-        const isOnRim = Math.abs(distToCenter - radiusPx) <= RING_RIM_HIT_TOLERANCE_PX;
+        const rimHitTolerance = Math.min(RING_RIM_HIT_TOLERANCE_PX, Math.max(4.5, radiusPx * 0.45));
+        const isOnRim = Math.abs(distToCenter - radiusPx) <= rimHitTolerance;
         const isOnHandle = px.distanceTo(handlePx) <= 11;
 
         if (isOnRim || isOnHandle) {
@@ -530,9 +506,8 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
         const rect = container.getBoundingClientRect();
         const px = L.point(e.clientX - rect.left, e.clientY - rect.top);
         const centerPx = map.latLngToContainerPoint([center.lat, center.lon]);
-        const cursorLatLng = map.containerPointToLatLng(px);
-        const distMeters = map.distance([center.lat, center.lon], [cursorLatLng.lat, cursorLatLng.lng]);
-        const nextFactor = ringMetersToFactor(drawingSpacingMetersRef.current, distMeters);
+        const distPx = px.distanceTo(centerPx);
+        const nextFactor = ringPxToFactor(distPx);
         const angleRad = Math.atan2(px.y - centerPx.y, px.x - centerPx.x);
 
         ringAnglesRef.current[segmentId] = angleRad;
@@ -915,21 +890,21 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
       const segPoints = sampleSegment(seg, drawingSpacingMeters);
       const isSelected = seg.id === selectedSegmentId;
       const isEraseHovered = drawingTool === 'eraser' && seg.id === hoveredEraseSegmentId;
-      const segmentStrokeColor = isEraseHovered ? '#ef4444' : drawingColor;
+      const segmentStrokeColor = isEraseHovered ? MAP_INTERACTION_TOKENS.strokeColor.danger : drawingColor;
 
       if (segPoints.length >= 2) {
         const latLngs = segPoints.map(p => [p.lat, p.lon] as [number, number]);
 
         if (isEraseHovered) {
           L.polyline(latLngs, {
-            color: '#ef4444',
+            color: MAP_INTERACTION_TOKENS.strokeColor.danger,
             weight: 10,
             opacity: 0.28,
             interactive: false
           }).addTo(group);
         } else if (isSelected) {
           L.polyline(latLngs, {
-            color: '#0070f3',
+            color: MAP_INTERACTION_TOKENS.strokeColor.accent,
             weight: 8,
             opacity: 0.25,
             interactive: false
@@ -952,8 +927,8 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
 
         if (drawingTool === 'eraser') {
           const hitTarget = L.polyline(latLngs, {
-            color: '#ef4444',
-            weight: 18,
+            color: MAP_INTERACTION_TOKENS.strokeColor.danger,
+            weight: MAP_INTERACTION_TOKENS.eraserHitWeightPx,
             opacity: 0,
             interactive: true
           }).addTo(group);
@@ -992,8 +967,8 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
       } else if (segPoints.length === 1 && drawingTool === 'eraser') {
         const pt = segPoints[0];
         const hitDot = L.circleMarker([pt.lat, pt.lon], {
-          radius: 14,
-          color: '#ef4444',
+          radius: MAP_INTERACTION_TOKENS.eraserDotHitRadiusPx,
+          color: MAP_INTERACTION_TOKENS.strokeColor.danger,
           weight: 0,
           fillOpacity: 0,
           interactive: true
@@ -1037,7 +1012,7 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
         if (isKeyNode) return;
 
         L.circleMarker([pt.lat, pt.lon], {
-          radius: 3,
+          radius: MAP_INTERACTION_TOKENS.gpxDotRadius,
           color: segmentStrokeColor,
           weight: 1.6,
           fillColor: '#ffffff',
@@ -1070,7 +1045,7 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
             [cursorWaypoint.lat, cursorWaypoint.lon]
           ],
           {
-            color: '#0070f3',
+            color: MAP_INTERACTION_TOKENS.strokeColor.accent,
             weight: 2,
             dashArray: '5 5',
             opacity: 0.85,
@@ -1117,19 +1092,23 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
         snappedEndpoint &&
         haversineDistanceMeters(snappedEndpoint, pt) < 0.8;
 
-      const radius = isSnapped ? 9.5 : isJunction ? 7.5 : 5.8;
+      const radius = isSnapped
+        ? MAP_INTERACTION_TOKENS.keyNodeRadius.snapped
+        : isJunction
+          ? MAP_INTERACTION_TOKENS.keyNodeRadius.junction
+          : MAP_INTERACTION_TOKENS.keyNodeRadius.default;
 
       L.circleMarker([pt.lat, pt.lon], {
         radius,
-        color: isSnapped ? '#0070f3' : '#171717',
+        color: isSnapped ? MAP_INTERACTION_TOKENS.strokeColor.accent : MAP_INTERACTION_TOKENS.strokeColor.neutral,
         weight: isSnapped ? 3 : isJunction ? 2.6 : 2.1,
-        fillColor: isSnapped ? '#eff6ff' : isJunction ? '#fde047' : '#ffffff',
+        fillColor: isSnapped ? '#eff6ff' : isJunction ? MAP_INTERACTION_TOKENS.strokeColor.junctionFill : '#ffffff',
         fillOpacity: 1,
         interactive: false
       }).addTo(group);
     });
 
-    // 5. Render Radial Endpoint GPX Density Ring controls proportional to GPX point spacing in geographic meters
+    // 5. Render Radial Endpoint GPX Density Ring controls at fixed screen pixel size (70px..150px diameter)
     const map = mapRef.current;
     if (map && drawingTool !== 'eraser') {
       drawingSegments.forEach(seg => {
@@ -1138,8 +1117,7 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
 
         const factor = seg.densityFactor ?? 1;
         const effectiveSpacing = getEffectiveSpacingMeters(drawingSpacingMeters, factor);
-        const radiusMeters = getRingRadiusMeters(drawingSpacingMeters, factor);
-        const radiusPx = getGeographicRingRadiusPx(map, endPt, radiusMeters);
+        const radiusPx = getRingRadiusPx(factor);
         const isHovered = hoveredRingSegmentId === seg.id;
         const isResizing = resizingRingSegmentId === seg.id;
         const isSelected = selectedSegmentId === seg.id;
@@ -1147,8 +1125,8 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
         const handleAngle = ringAnglesRef.current[seg.id] ?? DEFAULT_RING_HANDLE_ANGLE;
 
         if (isActiveRing && radiusPx >= RING_MIN_INTERACTIVE_PX) {
-          L.circle([endPt.lat, endPt.lon], {
-            radius: radiusMeters,
+          L.circleMarker([endPt.lat, endPt.lon], {
+            radius: radiusPx,
             color: '#0070f3',
             weight: 6,
             opacity: 0.16,
@@ -1157,9 +1135,9 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
           }).addTo(group);
         }
 
-        // Geographic circle rim centered on the segment's ending key node (scales naturally with map zoom)
-        L.circle([endPt.lat, endPt.lon], {
-          radius: radiusMeters,
+        // Fixed-pixel circle rim centered on the segment's ending key node (does not scale with map zoom)
+        L.circleMarker([endPt.lat, endPt.lon], {
+          radius: radiusPx,
           color: isActiveRing ? '#0070f3' : isSelected ? '#171717' : '#52525b',
           weight: isActiveRing ? 2.2 : isSelected ? 1.75 : 1.35,
           opacity: isActiveRing ? 0.95 : isSelected ? 0.8 : 0.55,
@@ -1204,7 +1182,7 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
                 <path d="M2.5 8H13.5M2.5 8L5.2 5.3M2.5 8L5.2 10.7M13.5 8L10.8 5.3M13.5 8L10.8 10.7" stroke="${strokeColor}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
               </svg>
             </div>
-            ${isActiveRing ? `<div style="position:absolute;left:24px;top:-2px;padding:1px 5px;border-radius:4px;background:#171717;color:#ffffff;font-family:'JetBrains Mono',monospace;font-size:10px;font-weight:600;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.2);">${Number(factor.toFixed(2))}x · ${Math.round(effectiveSpacing)}m</div>` : ''}
+            ${isActiveRing ? `<div style="position:absolute;left:24px;top:-2px;padding:1px 5px;border-radius:4px;background:#171717;color:#ffffff;font-family:'JetBrains Mono',monospace;font-size:10px;font-weight:600;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.2);">${Number(factor.toFixed(2))}x · ${effectiveSpacing >= 1000 ? `${Number((effectiveSpacing / 1000).toFixed(1))}km` : `${Math.round(effectiveSpacing)}m`}</div>` : ''}
           </div>
         `;
 
@@ -1235,6 +1213,25 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
     ringVisualTick,
     viewportVersion
   ]);
+
+  // Fit map bounds onto existing route geometry when re-editing a saved route
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !drawingFitNonce || !isDrawingModeRef.current) return;
+    const segments = drawingSegmentsRef.current;
+    if (!segments || segments.length === 0) return;
+
+    const allPoints: Waypoint[] = [];
+    segments.forEach((seg) => {
+      allPoints.push(...sampleSegment(seg, drawingSpacingMetersRef.current));
+    });
+    if (allPoints.length === 0) return;
+
+    const bounds = L.latLngBounds(allPoints.map((pt) => [pt.lat, pt.lon] as [number, number]));
+    if (bounds.isValid()) {
+      map.fitBounds(bounds, { padding: [72, 72], maxZoom: 16, animate: true });
+    }
+  }, [drawingFitNonce]);
 
   // Attach camera & continuously follow focused tracker while active (disabled during drawing)
   useEffect(() => {
@@ -1287,7 +1284,7 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
     trackers.forEach(tracker => {
       const trackerKey = tracker.uid || tracker.id;
       const isFocused = trackerKey === focusedTrackerId;
-      const dimDuringDrawing = isDrawingMode && !isFocused;
+      const dimDuringDrawing = isDrawingMode;
 
       if (tracker.route && tracker.route.length > 0) {
         const latLngs = tracker.route.map(p => [p.lat, p.lon] as [number, number]);
@@ -1297,14 +1294,14 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
           polyline.setLatLngs(latLngs);
           polyline.setStyle({
             color: tracker.color,
-            opacity: dimDuringDrawing ? 0.25 : isFocused ? 0.95 : 0.7,
-            weight: isFocused ? 4.5 : 3
+            opacity: dimDuringDrawing ? 0.18 : isFocused ? 0.95 : 0.7,
+            weight: isFocused && !isDrawingMode ? 4.5 : 3
           });
         } else {
           polyline = L.polyline(latLngs, {
             color: tracker.color,
-            weight: isFocused ? 4.5 : 3,
-            opacity: dimDuringDrawing ? 0.25 : isFocused ? 0.95 : 0.75
+            weight: isFocused && !isDrawingMode ? 4.5 : 3,
+            opacity: dimDuringDrawing ? 0.18 : isFocused ? 0.95 : 0.75
           }).addTo(map);
           polyline.on('click', (e) => {
             if (isDrawingModeRef.current) return;
