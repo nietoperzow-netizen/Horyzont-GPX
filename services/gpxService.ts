@@ -50,13 +50,13 @@ export const calculateRouteDistanceKm = (waypoints: Waypoint[]): number => {
 };
 
 /**
- * Maps slider density level [1..100] to spacing in meters [150m .. 4m].
+ * Maps slider density level [1..100] to spacing in meters [250m .. 10m].
  * Higher densityLevel = smaller spacing = more GPX points.
  */
 export const densityLevelToSpacingMeters = (densityLevel: number): number => {
   const clamped = Math.min(100, Math.max(1, densityLevel));
-  const spacing = 150 * Math.pow(4 / 150, (clamped - 1) / 99);
-  return Math.max(4, Math.round(spacing));
+  const spacing = 250 * Math.pow(10 / 250, (clamped - 1) / 99);
+  return Math.max(10, Math.round(spacing));
 };
 
 /**

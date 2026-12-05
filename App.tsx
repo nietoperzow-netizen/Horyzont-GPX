@@ -898,6 +898,14 @@ const App: React.FC = () => {
     setSelectedSegmentId(null);
   };
 
+  const handleDeleteDrawingSegment = (segmentId: string) => {
+    const next = drawingSegments.filter(seg => seg.id !== segmentId);
+    setDrawingSegments(next);
+    if (selectedSegmentId === segmentId) {
+      setSelectedSegmentId(next.length > 0 ? next[next.length - 1].id : null);
+    }
+  };
+
   const handleRequestSaveRoute = () => {
     if (drawingPreviewWaypoints.length < 2) return;
     setDrawingSegments(prev =>
@@ -2050,6 +2058,8 @@ const App: React.FC = () => {
                 selectedSegmentId={selectedSegmentId}
                 onSelectSegment={setSelectedSegmentId}
                 onChangeDrawingSegments={setDrawingSegments}
+                onChangeSegmentDensityFactor={handleChangeSegmentDensityFactor}
+                onDeleteSegment={handleDeleteDrawingSegment}
               />
 
               {/* Drawing Target Pill Banner */}
@@ -2099,6 +2109,8 @@ const App: React.FC = () => {
                     toolFreehand: t('toolFreehand'),
                     toolPolyline: t('toolPolyline'),
                     toolEllipse: t('toolEllipse'),
+                    toolEraser: t('toolEraser'),
+                    toolEraserHint: t('toolEraserHint'),
                     toolUndo: t('toolUndo'),
                     toolClear: t('toolClear'),
                     btnSaveRoute: t('btnSaveRoute'),

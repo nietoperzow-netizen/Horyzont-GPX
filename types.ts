@@ -13,7 +13,7 @@ export interface SimulationConfig {
   isLooping: boolean;
 }
 
-export type DrawingTool = 'cursor' | 'freehand' | 'polyline' | 'ellipse';
+export type DrawingTool = 'cursor' | 'freehand' | 'polyline' | 'ellipse' | 'eraser';
 export type RouteShapeType = 'freehand' | 'polyline' | 'ellipse' | 'mixed';
 
 export type DrawingSegment =

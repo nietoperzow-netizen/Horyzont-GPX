@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import { DrawingSegment, DrawingTool, TrackerInstance, Waypoint } from '../types';
 import {
+  getEllipseAnchorPoint,
   getSegmentEndpoints,
   haversineDistanceMeters,
   sampleSegment
@@ -22,6 +23,8 @@ interface SimulationMapProps {
   selectedSegmentId?: string | null;
   onSelectSegment?: (segmentId: string) => void;
   onChangeDrawingSegments?: (segments: DrawingSegment[]) => void;
+  onChangeSegmentDensityFactor?: (segmentId: string, factor: number) => void;
+  onDeleteSegment?: (segmentId: string) => void;
 }
 
 const escapeHtml = (value: string): string =>
@@ -36,6 +39,76 @@ const createSegmentId = (): string =>
   `seg_${Math.random().toString(36).slice(2, 9)}_${Date.now().toString(36)}`;
 
 const SNAP_THRESHOLD_PX = 16;
+const RING_SPACING_MULTIPLIER = 20;
+const RING_MIN_RATIO = 0.4; // 60% smaller than maximum
+const RING_RIM_HIT_TOLERANCE_PX = 8;
+const RING_MIN_INTERACTIVE_PX = 7;
+const DEFAULT_RING_HANDLE_ANGLE = -Math.PI / 4;
+
+const clampFactor = (factor: number): number =>
+  Math.max(0.25, Math.min(3, Math.round(factor * 20) / 20));
+
+const getEffectiveSpacingMeters = (baseSpacingMeters: number, factor: number): number => {
+  const safeFactor = Math.max(0.25, Math.min(3, factor));
+  return Math.max(3, baseSpacingMeters / safeFactor);
+};
+
+const getRingRadiusBoundsMeters = (
+  baseSpacingMeters: number
+): { minRadiusMeters: number; maxRadiusMeters: number } => {
+  // Previous minimum radius (at factor = 3) becomes the new maximum radius;
+  // new minimum radius is 60% smaller (40% of previous minimum).
+  const maxRadiusMeters = Math.max(3, baseSpacingMeters / 3) * RING_SPACING_MULTIPLIER;
+  const minRadiusMeters = maxRadiusMeters * RING_MIN_RATIO;
+  return { minRadiusMeters, maxRadiusMeters };
+};
+
+const getRingRadiusMeters = (baseSpacingMeters: number, factor: number): number => {
+  const safeFactor = Math.max(0.25, Math.min(3, factor));
+  const { minRadiusMeters, maxRadiusMeters } = getRingRadiusBoundsMeters(baseSpacingMeters);
+  const t = (3 - safeFactor) / 2.75; // 0 at factor=3 (min diameter), 1 at factor=0.25 (max diameter)
+  return minRadiusMeters + t * (maxRadiusMeters - minRadiusMeters);
+};
+
+const ringMetersToFactor = (baseSpacingMeters: number, distMeters: number): number => {
+  const { minRadiusMeters, maxRadiusMeters } = getRingRadiusBoundsMeters(baseSpacingMeters);
+  const span = Math.max(0.01, maxRadiusMeters - minRadiusMeters);
+  const t = Math.max(0, Math.min(1, (distMeters - minRadiusMeters) / span));
+  return clampFactor(3 - t * 2.75);
+};
+
+const getGeographicRingRadiusPx = (
+  map: L.Map,
+  center: Waypoint,
+  radiusMeters: number
+): number => {
+  const centerPx = map.latLngToContainerPoint([center.lat, center.lon]);
+  const cosLat = Math.max(0.1, Math.cos((center.lat * Math.PI) / 180));
+  const eastLon = center.lon + (radiusMeters / (6371000 * cosLat)) * (180 / Math.PI);
+  const eastPx = map.latLngToContainerPoint([center.lat, eastLon]);
+  return Math.abs(eastPx.x - centerPx.x);
+};
+
+const getSegmentEndAnchor = (seg: DrawingSegment): Waypoint | null => {
+  if (seg.type === 'freehand' && seg.points.length >= 2) {
+    return seg.points[seg.points.length - 1];
+  }
+  if (seg.type === 'polyline' && seg.vertices.length >= 2) {
+    return seg.vertices[seg.vertices.length - 1];
+  }
+  if (seg.type === 'ellipse' && (seg.radiusLatDeg > 0.00003 || seg.radiusLonDeg > 0.00003)) {
+    return getEllipseAnchorPoint(seg.center, seg.radiusLatDeg, seg.radiusLonDeg, seg.startAngleRad);
+  }
+  return null;
+};
+
+const getResizeCursorForAngle = (angleRad: number): string => {
+  const c = Math.abs(Math.cos(angleRad));
+  const s = Math.abs(Math.sin(angleRad));
+  if (c > 0.9) return 'ew-resize';
+  if (s > 0.9) return 'ns-resize';
+  return Math.cos(angleRad) * Math.sin(angleRad) > 0 ? 'nwse-resize' : 'nesw-resize';
+};
 
 const SimulationMap: React.FC<SimulationMapProps> = ({
   trackers,
@@ -50,7 +123,9 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
   drawingColor = '#0070f3',
   selectedSegmentId = null,
   onSelectSegment,
-  onChangeDrawingSegments
+  onChangeDrawingSegments,
+  onChangeSegmentDensityFactor,
+  onDeleteSegment
 }) => {
   const mapRef = useRef<L.Map | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -58,6 +133,8 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
   const onSelectTrackerRef = useRef(onSelectTracker);
   const onSelectSegmentRef = useRef(onSelectSegment);
   const onChangeDrawingSegmentsRef = useRef(onChangeDrawingSegments);
+  const onChangeSegmentDensityFactorRef = useRef(onChangeSegmentDensityFactor);
+  const onDeleteSegmentRef = useRef(onDeleteSegment);
   const prevFocusedIdRef = useRef<string | null | undefined>(null);
   const lastFollowedPointRef = useRef<string | null>(null);
 
@@ -69,6 +146,11 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
   const [liveDraftSegment, setLiveDraftSegment] = useState<DrawingSegment | null>(null);
   const [cursorWaypoint, setCursorWaypoint] = useState<Waypoint | null>(null);
   const [snappedEndpoint, setSnappedEndpoint] = useState<Waypoint | null>(null);
+  const [hoveredRingSegmentId, setHoveredRingSegmentId] = useState<string | null>(null);
+  const [resizingRingSegmentId, setResizingRingSegmentId] = useState<string | null>(null);
+  const [hoveredEraseSegmentId, setHoveredEraseSegmentId] = useState<string | null>(null);
+  const [ringVisualTick, setRingVisualTick] = useState<number>(0);
+  const [viewportVersion, setViewportVersion] = useState<number>(0);
 
   const liveDraftRef = useRef<DrawingSegment | null>(null);
   const freehandPressRef = useRef<{
@@ -81,10 +163,19 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
     lastX: number;
     lastY: number;
   }>({ isPanning: false, lastX: 0, lastY: 0 });
+  const ringResizeRef = useRef<{
+    segmentId: string;
+    center: Waypoint;
+  } | null>(null);
+  const ringAnglesRef = useRef<Record<string, number>>({});
+  const hoveredRingSegmentIdRef = useRef<string | null>(null);
+  const hoveredEraseSegmentIdRef = useRef<string | null>(null);
 
   const isDrawingModeRef = useRef(isDrawingMode);
   const drawingToolRef = useRef(drawingTool);
   const drawingSegmentsRef = useRef(drawingSegments);
+  const drawingSpacingMetersRef = useRef(drawingSpacingMeters);
+  const selectedSegmentIdRef = useRef(selectedSegmentId);
 
   useEffect(() => {
     onClearFocusRef.current = onClearFocus;
@@ -103,23 +194,51 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
   }, [onChangeDrawingSegments]);
 
   useEffect(() => {
+    onChangeSegmentDensityFactorRef.current = onChangeSegmentDensityFactor;
+  }, [onChangeSegmentDensityFactor]);
+
+  useEffect(() => {
+    onDeleteSegmentRef.current = onDeleteSegment;
+  }, [onDeleteSegment]);
+
+  useEffect(() => {
     isDrawingModeRef.current = isDrawingMode;
+    if (!isDrawingMode) {
+      ringResizeRef.current = null;
+      hoveredRingSegmentIdRef.current = null;
+      hoveredEraseSegmentIdRef.current = null;
+      setHoveredRingSegmentId(null);
+      setResizingRingSegmentId(null);
+      setHoveredEraseSegmentId(null);
+    }
   }, [isDrawingMode]);
 
   useEffect(() => {
     drawingToolRef.current = drawingTool;
-    if (!isDrawingMode || drawingTool === 'cursor') {
+    if (!isDrawingMode || drawingTool === 'cursor' || drawingTool === 'eraser') {
       liveDraftRef.current = null;
       freehandPressRef.current = null;
       setLiveDraftSegment(null);
       setCursorWaypoint(null);
       setSnappedEndpoint(null);
     }
+    if (!isDrawingMode || drawingTool !== 'eraser') {
+      hoveredEraseSegmentIdRef.current = null;
+      setHoveredEraseSegmentId(null);
+    }
   }, [drawingTool, isDrawingMode]);
 
   useEffect(() => {
     drawingSegmentsRef.current = drawingSegments;
   }, [drawingSegments]);
+
+  useEffect(() => {
+    drawingSpacingMetersRef.current = drawingSpacingMeters;
+  }, [drawingSpacingMeters]);
+
+  useEffect(() => {
+    selectedSegmentIdRef.current = selectedSegmentId;
+  }, [selectedSegmentId]);
 
   // Helper: find nearest key-node / endpoint within SNAP_THRESHOLD_PX
   const findSnapEndpoint = (
@@ -168,6 +287,12 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
     map.on('click', () => {
       if (!isDrawingModeRef.current) {
         onClearFocusRef.current?.();
+      }
+    });
+
+    map.on('zoomend moveend', () => {
+      if (isDrawingModeRef.current) {
+        setViewportVersion(v => v + 1);
       }
     });
 
@@ -291,6 +416,196 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
     };
   }, []);
 
+  // Radial Endpoint Density Ring Hover & Drag-to-Scale Interaction
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const findRingHit = (
+      clientX: number,
+      clientY: number
+    ): {
+      segmentId: string;
+      center: Waypoint;
+      angleRad: number;
+      cursor: string;
+    } | null => {
+      const map = mapRef.current;
+      if (!map || !isDrawingModeRef.current || drawingToolRef.current === 'eraser') return null;
+
+      const rect = container.getBoundingClientRect();
+      if (
+        clientX < rect.left ||
+        clientX > rect.right ||
+        clientY < rect.top ||
+        clientY > rect.bottom
+      ) {
+        return null;
+      }
+
+      const px = L.point(clientX - rect.left, clientY - rect.top);
+      const segments = drawingSegmentsRef.current;
+      if (segments.length === 0) return null;
+
+      const selId = selectedSegmentIdRef.current;
+      const ordered = [
+        ...segments.filter(s => s.id === selId),
+        ...[...segments].reverse().filter(s => s.id !== selId)
+      ];
+
+      for (const seg of ordered) {
+        const endPt = getSegmentEndAnchor(seg);
+        if (!endPt) continue;
+
+        const radiusMeters = getRingRadiusMeters(
+          drawingSpacingMetersRef.current,
+          seg.densityFactor ?? 1
+        );
+        const radiusPx = getGeographicRingRadiusPx(map, endPt, radiusMeters);
+        if (radiusPx < RING_MIN_INTERACTIVE_PX) continue;
+
+        const centerPx = map.latLngToContainerPoint([endPt.lat, endPt.lon]);
+        const distToCenter = px.distanceTo(centerPx);
+        const innerSnapGuardPx = Math.min(SNAP_THRESHOLD_PX, Math.max(5, radiusPx * 0.45));
+        // Keep the center key node reserved for endpoint snapping & drawing
+        if (distToCenter <= innerSnapGuardPx) continue;
+
+        const handleAngle = ringAnglesRef.current[seg.id] ?? DEFAULT_RING_HANDLE_ANGLE;
+        const handlePx = L.point(
+          centerPx.x + radiusPx * Math.cos(handleAngle),
+          centerPx.y + radiusPx * Math.sin(handleAngle)
+        );
+
+        const isOnRim = Math.abs(distToCenter - radiusPx) <= RING_RIM_HIT_TOLERANCE_PX;
+        const isOnHandle = px.distanceTo(handlePx) <= 11;
+
+        if (isOnRim || isOnHandle) {
+          const angleRad = Math.atan2(px.y - centerPx.y, px.x - centerPx.x);
+          return {
+            segmentId: seg.id,
+            center: endPt,
+            angleRad,
+            cursor: getResizeCursorForAngle(angleRad)
+          };
+        }
+      }
+
+      return null;
+    };
+
+    const restoreDefaultCursor = () => {
+      container.style.cursor =
+        isDrawingModeRef.current && drawingToolRef.current !== 'cursor' ? 'crosshair' : '';
+    };
+
+    const handleCaptureMouseDown = (e: MouseEvent) => {
+      if (!isDrawingModeRef.current || e.button !== 0 || rightPanRef.current.isPanning) return;
+      if (e.target instanceof HTMLElement && e.target.closest('.leaflet-control-zoom')) return;
+
+      const hit = findRingHit(e.clientX, e.clientY);
+      if (!hit) return;
+
+      e.stopImmediatePropagation();
+      e.preventDefault();
+
+      ringResizeRef.current = {
+        segmentId: hit.segmentId,
+        center: hit.center
+      };
+      ringAnglesRef.current[hit.segmentId] = hit.angleRad;
+      hoveredRingSegmentIdRef.current = hit.segmentId;
+      setHoveredRingSegmentId(hit.segmentId);
+      setResizingRingSegmentId(hit.segmentId);
+      setRingVisualTick(t => t + 1);
+      onSelectSegmentRef.current?.(hit.segmentId);
+      container.style.cursor = hit.cursor;
+    };
+
+    const handleRingMouseMove = (e: MouseEvent) => {
+      const map = mapRef.current;
+      if (!map) return;
+
+      if (ringResizeRef.current) {
+        const { segmentId, center } = ringResizeRef.current;
+        const rect = container.getBoundingClientRect();
+        const px = L.point(e.clientX - rect.left, e.clientY - rect.top);
+        const centerPx = map.latLngToContainerPoint([center.lat, center.lon]);
+        const cursorLatLng = map.containerPointToLatLng(px);
+        const distMeters = map.distance([center.lat, center.lon], [cursorLatLng.lat, cursorLatLng.lng]);
+        const nextFactor = ringMetersToFactor(drawingSpacingMetersRef.current, distMeters);
+        const angleRad = Math.atan2(px.y - centerPx.y, px.x - centerPx.x);
+
+        ringAnglesRef.current[segmentId] = angleRad;
+        container.style.cursor = getResizeCursorForAngle(angleRad);
+
+        const currentSeg = drawingSegmentsRef.current.find(s => s.id === segmentId);
+        if (!currentSeg || (currentSeg.densityFactor ?? 1) !== nextFactor) {
+          onChangeSegmentDensityFactorRef.current?.(segmentId, nextFactor);
+        }
+        setRingVisualTick(t => t + 1);
+        return;
+      }
+
+      if (
+        !isDrawingModeRef.current ||
+        liveDraftRef.current ||
+        freehandPressRef.current ||
+        rightPanRef.current.isPanning
+      ) {
+        return;
+      }
+
+      if (e.target instanceof HTMLElement && e.target.closest('.leaflet-control-zoom')) {
+        if (hoveredRingSegmentIdRef.current !== null) {
+          hoveredRingSegmentIdRef.current = null;
+          setHoveredRingSegmentId(null);
+          restoreDefaultCursor();
+        }
+        return;
+      }
+
+      const hit = findRingHit(e.clientX, e.clientY);
+      if (hit) {
+        container.style.cursor = hit.cursor;
+        if (hoveredRingSegmentIdRef.current !== hit.segmentId) {
+          hoveredRingSegmentIdRef.current = hit.segmentId;
+          setHoveredRingSegmentId(hit.segmentId);
+        }
+      } else if (hoveredRingSegmentIdRef.current !== null) {
+        hoveredRingSegmentIdRef.current = null;
+        setHoveredRingSegmentId(null);
+        restoreDefaultCursor();
+      }
+    };
+
+    const handleRingMouseUp = (e: MouseEvent) => {
+      if (!ringResizeRef.current || e.button !== 0) return;
+      ringResizeRef.current = null;
+      setResizingRingSegmentId(null);
+
+      const hit = findRingHit(e.clientX, e.clientY);
+      if (hit) {
+        hoveredRingSegmentIdRef.current = hit.segmentId;
+        setHoveredRingSegmentId(hit.segmentId);
+        container.style.cursor = hit.cursor;
+      } else {
+        hoveredRingSegmentIdRef.current = null;
+        setHoveredRingSegmentId(null);
+        restoreDefaultCursor();
+      }
+    };
+
+    container.addEventListener('mousedown', handleCaptureMouseDown, { capture: true });
+    window.addEventListener('mousemove', handleRingMouseMove);
+    window.addEventListener('mouseup', handleRingMouseUp);
+
+    return () => {
+      container.removeEventListener('mousedown', handleCaptureMouseDown, { capture: true });
+      window.removeEventListener('mousemove', handleRingMouseMove);
+      window.removeEventListener('mouseup', handleRingMouseUp);
+    };
+  }, []);
+
   // Interactive Drawing Event Handlers (Click & Drag Freehand, Open Polyline, Center-Radius Ellipse)
   useEffect(() => {
     const map = mapRef.current;
@@ -299,7 +614,7 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
     const handleMouseDown = (e: L.LeafletMouseEvent) => {
       if (!isDrawingModeRef.current) return;
       const tool = drawingToolRef.current;
-      if (tool === 'cursor') return;
+      if (tool === 'cursor' || tool === 'eraser') return;
       if (e.originalEvent.button !== 0) return;
 
       const currentSegments = drawingSegmentsRef.current;
@@ -362,8 +677,15 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
 
     const handleMouseMove = (e: L.LeafletMouseEvent) => {
       if (!isDrawingModeRef.current) return;
+      if (ringResizeRef.current) return;
       const tool = drawingToolRef.current;
-      if (tool === 'cursor') return;
+      if (tool === 'cursor' || tool === 'eraser') return;
+
+      if (hoveredRingSegmentIdRef.current) {
+        setSnappedEndpoint(null);
+        setCursorWaypoint(null);
+        return;
+      }
 
       const currentSegments = drawingSegmentsRef.current;
       const snap = findSnapEndpoint(map, e.latlng, currentSegments);
@@ -588,15 +910,24 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
       }
     });
 
-    // 1. Render each segment independently so per-segment density & selection halo are clear
+    // 1. Render each segment independently so per-segment density, selection halo & eraser highlight are clear
     effectiveSegments.forEach(seg => {
       const segPoints = sampleSegment(seg, drawingSpacingMeters);
       const isSelected = seg.id === selectedSegmentId;
+      const isEraseHovered = drawingTool === 'eraser' && seg.id === hoveredEraseSegmentId;
+      const segmentStrokeColor = isEraseHovered ? '#ef4444' : drawingColor;
 
       if (segPoints.length >= 2) {
         const latLngs = segPoints.map(p => [p.lat, p.lon] as [number, number]);
 
-        if (isSelected) {
+        if (isEraseHovered) {
+          L.polyline(latLngs, {
+            color: '#ef4444',
+            weight: 10,
+            opacity: 0.28,
+            interactive: false
+          }).addTo(group);
+        } else if (isSelected) {
           L.polyline(latLngs, {
             color: '#0070f3',
             weight: 8,
@@ -606,9 +937,9 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
         }
 
         const line = L.polyline(latLngs, {
-          color: drawingColor,
-          weight: isSelected ? 4 : 3,
-          opacity: 0.92,
+          color: segmentStrokeColor,
+          weight: isEraseHovered ? 4.5 : isSelected ? 4 : 3,
+          opacity: isEraseHovered ? 1 : 0.92,
           interactive: drawingTool === 'cursor'
         }).addTo(group);
 
@@ -618,6 +949,86 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
             onSelectSegmentRef.current?.(seg.id);
           });
         }
+
+        if (drawingTool === 'eraser') {
+          const hitTarget = L.polyline(latLngs, {
+            color: '#ef4444',
+            weight: 18,
+            opacity: 0,
+            interactive: true
+          }).addTo(group);
+
+          hitTarget.on('mouseover', () => {
+            hoveredEraseSegmentIdRef.current = seg.id;
+            setHoveredEraseSegmentId(seg.id);
+            if (containerRef.current) {
+              containerRef.current.style.cursor = 'pointer';
+            }
+          });
+          hitTarget.on('mouseout', () => {
+            if (hoveredEraseSegmentIdRef.current === seg.id) {
+              hoveredEraseSegmentIdRef.current = null;
+              setHoveredEraseSegmentId(null);
+              if (containerRef.current) {
+                containerRef.current.style.cursor = 'crosshair';
+              }
+            }
+          });
+          hitTarget.on('mousedown', (e) => {
+            if (e.originalEvent.button === 0) {
+              L.DomEvent.stopPropagation(e);
+            }
+          });
+          hitTarget.on('click', (e) => {
+            L.DomEvent.stopPropagation(e);
+            hoveredEraseSegmentIdRef.current = null;
+            setHoveredEraseSegmentId(null);
+            if (containerRef.current) {
+              containerRef.current.style.cursor = 'crosshair';
+            }
+            onDeleteSegmentRef.current?.(seg.id);
+          });
+        }
+      } else if (segPoints.length === 1 && drawingTool === 'eraser') {
+        const pt = segPoints[0];
+        const hitDot = L.circleMarker([pt.lat, pt.lon], {
+          radius: 14,
+          color: '#ef4444',
+          weight: 0,
+          fillOpacity: 0,
+          interactive: true
+        }).addTo(group);
+
+        hitDot.on('mouseover', () => {
+          hoveredEraseSegmentIdRef.current = seg.id;
+          setHoveredEraseSegmentId(seg.id);
+          if (containerRef.current) {
+            containerRef.current.style.cursor = 'pointer';
+          }
+        });
+        hitDot.on('mouseout', () => {
+          if (hoveredEraseSegmentIdRef.current === seg.id) {
+            hoveredEraseSegmentIdRef.current = null;
+            setHoveredEraseSegmentId(null);
+            if (containerRef.current) {
+              containerRef.current.style.cursor = 'crosshair';
+            }
+          }
+        });
+        hitDot.on('mousedown', (e) => {
+          if (e.originalEvent.button === 0) {
+            L.DomEvent.stopPropagation(e);
+          }
+        });
+        hitDot.on('click', (e) => {
+          L.DomEvent.stopPropagation(e);
+          hoveredEraseSegmentIdRef.current = null;
+          setHoveredEraseSegmentId(null);
+          if (containerRef.current) {
+            containerRef.current.style.cursor = 'crosshair';
+          }
+          onDeleteSegmentRef.current?.(seg.id);
+        });
       }
 
       // Render intermediate GPX dots along this segment (skipping key nodes drawn larger below)
@@ -627,7 +1038,7 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
 
         L.circleMarker([pt.lat, pt.lon], {
           radius: 3,
-          color: drawingColor,
+          color: segmentStrokeColor,
           weight: 1.6,
           fillColor: '#ffffff',
           fillOpacity: 1,
@@ -717,6 +1128,97 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
         interactive: false
       }).addTo(group);
     });
+
+    // 5. Render Radial Endpoint GPX Density Ring controls proportional to GPX point spacing in geographic meters
+    const map = mapRef.current;
+    if (map && drawingTool !== 'eraser') {
+      drawingSegments.forEach(seg => {
+        const endPt = getSegmentEndAnchor(seg);
+        if (!endPt) return;
+
+        const factor = seg.densityFactor ?? 1;
+        const effectiveSpacing = getEffectiveSpacingMeters(drawingSpacingMeters, factor);
+        const radiusMeters = getRingRadiusMeters(drawingSpacingMeters, factor);
+        const radiusPx = getGeographicRingRadiusPx(map, endPt, radiusMeters);
+        const isHovered = hoveredRingSegmentId === seg.id;
+        const isResizing = resizingRingSegmentId === seg.id;
+        const isSelected = selectedSegmentId === seg.id;
+        const isActiveRing = isHovered || isResizing;
+        const handleAngle = ringAnglesRef.current[seg.id] ?? DEFAULT_RING_HANDLE_ANGLE;
+
+        if (isActiveRing && radiusPx >= RING_MIN_INTERACTIVE_PX) {
+          L.circle([endPt.lat, endPt.lon], {
+            radius: radiusMeters,
+            color: '#0070f3',
+            weight: 6,
+            opacity: 0.16,
+            fillOpacity: 0,
+            interactive: false
+          }).addTo(group);
+        }
+
+        // Geographic circle rim centered on the segment's ending key node (scales naturally with map zoom)
+        L.circle([endPt.lat, endPt.lon], {
+          radius: radiusMeters,
+          color: isActiveRing ? '#0070f3' : isSelected ? '#171717' : '#52525b',
+          weight: isActiveRing ? 2.2 : isSelected ? 1.75 : 1.35,
+          opacity: isActiveRing ? 0.95 : isSelected ? 0.8 : 0.55,
+          fillColor: '#0070f3',
+          fillOpacity: isResizing ? 0.05 : 0,
+          interactive: false
+        }).addTo(group);
+
+        if (radiusPx < RING_MIN_INTERACTIVE_PX) {
+          return;
+        }
+
+        const centerPx = map.latLngToContainerPoint([endPt.lat, endPt.lon]);
+        const rimPx = L.point(
+          centerPx.x + radiusPx * Math.cos(handleAngle),
+          centerPx.y + radiusPx * Math.sin(handleAngle)
+        );
+        const rimLatLng = map.containerPointToLatLng(rimPx);
+
+        // Dashed line from circle center to rim handle
+        L.polyline(
+          [
+            [endPt.lat, endPt.lon],
+            [rimLatLng.lat, rimLatLng.lng]
+          ],
+          {
+            color: isActiveRing ? '#0070f3' : '#171717',
+            weight: isActiveRing ? 1.8 : 1.4,
+            dashArray: '4 4',
+            opacity: isActiveRing ? 0.9 : 0.65,
+            interactive: false
+          }
+        ).addTo(group);
+
+        // Double-headed arrow handle on the rim
+        const deg = (handleAngle * 180) / Math.PI;
+        const strokeColor = isActiveRing ? '#0070f3' : '#171717';
+        const arrowHtml = `
+          <div style="width:22px;height:22px;display:flex;align-items:center;justify-content:center;position:relative;pointer-events:none;">
+            <div style="width:20px;height:20px;border-radius:9999px;background:#ffffff;border:1.5px solid ${strokeColor};box-shadow:0 2px 6px rgba(0,0,0,0.18);display:flex;align-items:center;justify-content:center;transform:rotate(${deg.toFixed(1)}deg);">
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <path d="M2.5 8H13.5M2.5 8L5.2 5.3M2.5 8L5.2 10.7M13.5 8L10.8 5.3M13.5 8L10.8 10.7" stroke="${strokeColor}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </div>
+            ${isActiveRing ? `<div style="position:absolute;left:24px;top:-2px;padding:1px 5px;border-radius:4px;background:#171717;color:#ffffff;font-family:'JetBrains Mono',monospace;font-size:10px;font-weight:600;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.2);">${Number(factor.toFixed(2))}x · ${Math.round(effectiveSpacing)}m</div>` : ''}
+          </div>
+        `;
+
+        L.marker(rimLatLng, {
+          icon: L.divIcon({
+            className: 'ring-density-handle-icon',
+            html: arrowHtml,
+            iconSize: [22, 22],
+            iconAnchor: [11, 11]
+          }),
+          interactive: false
+        }).addTo(group);
+      });
+    }
   }, [
     isDrawingMode,
     drawingTool,
@@ -726,7 +1228,12 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
     drawingColor,
     selectedSegmentId,
     cursorWaypoint,
-    snappedEndpoint
+    snappedEndpoint,
+    hoveredRingSegmentId,
+    resizingRingSegmentId,
+    hoveredEraseSegmentId,
+    ringVisualTick,
+    viewportVersion
   ]);
 
   // Attach camera & continuously follow focused tracker while active (disabled during drawing)
