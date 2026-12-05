@@ -2,6 +2,7 @@ import React from 'react';
 import {
   MousePointer2,
   Pencil,
+  Route,
   Circle,
   Undo2,
   Trash2,
@@ -9,9 +10,13 @@ import {
   X,
   Magnet,
   RotateCcw,
-  Eraser
+  Eraser,
+  Car,
+  Bike,
+  Footprints,
+  Loader2
 } from 'lucide-react';
-import { DrawingSegment, DrawingTool } from '../types';
+import { DrawingSegment, DrawingTool, RoadProfile } from '../types';
 import { Badge, Button, HintTooltip, Input, RangeSlider, UI_TOKENS, cn } from './ui';
 
 interface DrawingToolbarProps {
@@ -34,9 +39,14 @@ interface DrawingToolbarProps {
   onChangeSegmentDensityFactor: (segmentId: string, factor: number) => void;
   ellipseDimensions: { widthMeters: number; heightMeters: number } | null;
   onUpdateEllipseDimensions?: (widthMeters: number, heightMeters: number) => void;
+  roadProfile: RoadProfile;
+  onChangeRoadProfile: (profile: RoadProfile) => void;
+  roadStatus?: 'idle' | 'loading_grid' | 'routing' | 'zoom_too_low' | 'no_match';
   labels: {
     toolCursor: string;
     toolFreehand: string;
+    toolRoad: string;
+    toolRoadHint: string;
     toolPolyline: string;
     toolEllipse: string;
     toolEraser: string;
@@ -45,6 +55,14 @@ interface DrawingToolbarProps {
     toolClear: string;
     btnSaveRoute: string;
     btnCloseDraw: string;
+    labelRoadProfile: string;
+    roadProfileCar: string;
+    roadProfileBike: string;
+    roadProfileFoot: string;
+    roadGridLoading: string;
+    roadRoutingLoading: string;
+    roadZoomHint: string;
+    roadNoMatchHint: string;
     labelGpxDensity: string;
     labelSegmentDensity: string;
     labelSegmentReset: string;
@@ -83,11 +101,20 @@ const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
   onChangeSegmentDensityFactor,
   ellipseDimensions,
   onUpdateEllipseDimensions,
+  roadProfile,
+  onChangeRoadProfile,
+  roadStatus = 'idle',
   labels
 }) => {
   const tools: ToolDefinition[] = [
     { id: 'cursor', icon: <MousePointer2 className="w-4 h-4" />, title: labels.toolCursor },
     { id: 'freehand', icon: <Pencil className="w-4 h-4" />, title: labels.toolFreehand },
+    {
+      id: 'road',
+      icon: <Route className="w-4 h-4" />,
+      title: labels.toolRoad,
+      hint: labels.toolRoadHint
+    },
     { id: 'ellipse', icon: <Circle className="w-4 h-4" />, title: labels.toolEllipse },
     {
       id: 'eraser',
@@ -96,6 +123,12 @@ const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
       hint: labels.toolEraserHint,
       destructive: true
     }
+  ];
+
+  const roadProfiles: Array<{ id: RoadProfile; label: string; icon: React.ReactNode }> = [
+    { id: 'car', label: labels.roadProfileCar, icon: <Car className="w-3.5 h-3.5 shrink-0" /> },
+    { id: 'bike', label: labels.roadProfileBike, icon: <Bike className="w-3.5 h-3.5 shrink-0" /> },
+    { id: 'foot', label: labels.roadProfileFoot, icon: <Footprints className="w-3.5 h-3.5 shrink-0" /> }
   ];
 
   const activeSegment =
@@ -249,6 +282,57 @@ const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
                 >
                   <RotateCcw className="w-3 h-3" />
                 </Button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Road-Snap Profile Selector & Live Vector/Routing Feedback */}
+        {activeTool === 'road' && (
+          <div className="pt-1.5 border-t border-[#f0f0f0] flex flex-wrap items-center justify-center gap-2.5">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[10px] uppercase tracking-wider font-medium text-[#888888] whitespace-nowrap">
+                {labels.labelRoadProfile}
+              </span>
+              <div className="inline-flex items-center p-0.5 bg-[#f4f4f5] border border-[#eaeaea] rounded-lg">
+                {roadProfiles.map((prof) => {
+                  const isActiveProf = roadProfile === prof.id;
+                  return (
+                    <button
+                      key={prof.id}
+                      type="button"
+                      onClick={() => onChangeRoadProfile(prof.id)}
+                      className={cn(
+                        'px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer',
+                        isActiveProf
+                          ? 'bg-white text-[#171717] shadow-sm'
+                          : 'text-[#666666] hover:text-[#171717]'
+                      )}
+                    >
+                      {prof.icon}
+                      <span>{prof.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="w-px h-4 bg-[#eaeaea] hidden sm:block" />
+
+            <div className="flex items-center gap-1.5 text-[11px] whitespace-nowrap">
+              {(roadStatus === 'loading_grid' || roadStatus === 'routing') ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 text-[#0070f3] animate-spin shrink-0" />
+                  <span className="text-[#0070f3] font-medium">
+                    {roadStatus === 'routing' ? labels.roadRoutingLoading : labels.roadGridLoading}
+                  </span>
+                </>
+              ) : roadStatus === 'zoom_too_low' ? (
+                <span className="text-amber-700 font-medium">{labels.roadZoomHint}</span>
+              ) : roadStatus === 'no_match' ? (
+                <span className="text-amber-700 font-medium">{labels.roadNoMatchHint}</span>
+              ) : (
+                <span className="text-[#666666]">{labels.toolRoadHint}</span>
               )}
             </div>
           </div>

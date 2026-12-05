@@ -55,6 +55,8 @@ export const MAP_INTERACTION_TOKENS = {
   ringRimHitTolerancePx: 8,
   ringMinInteractivePx: 7,
   ringDefaultHandleAngleRad: -Math.PI / 4,
+  roadSnapThresholdPx: 26,
+  roadGridMinZoom: 13,
   keyNodeRadius: {
     default: 5.8,
     junction: 7.5,

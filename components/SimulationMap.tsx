@@ -1,13 +1,25 @@
 import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
-import { DrawingSegment, DrawingTool, TrackerInstance, Waypoint } from '../types';
+import { DrawingSegment, DrawingTool, RoadProfile, TrackerInstance, Waypoint } from '../types';
 import {
   getEllipseAnchorPoint,
   getSegmentEndpoints,
   haversineDistanceMeters,
   sampleSegment
 } from '../services/gpxService';
+import {
+  fetchOverpassRoads,
+  fetchRoadRouteSegment,
+  findNearestRoadPoint,
+  getCachedRoadWays,
+  isRoadBoundsCached,
+  matchRoadTrail,
+  RoadSnapHit,
+  RoadWay
+} from '../services/roadSnapService';
 import { MAP_INTERACTION_TOKENS } from './ui/tokens';
+
+export type RoadToolStatus = 'idle' | 'loading_grid' | 'routing' | 'zoom_too_low' | 'no_match';
 
 interface SimulationMapProps {
   trackers: TrackerInstance[];
@@ -18,14 +30,16 @@ interface SimulationMapProps {
   // Drawing mode props
   isDrawingMode?: boolean;
   drawingTool?: DrawingTool;
+  roadProfile?: RoadProfile;
   drawingSegments?: DrawingSegment[];
   drawingSpacingMeters?: number;
   drawingColor?: string;
   selectedSegmentId?: string | null;
   onSelectSegment?: (segmentId: string) => void;
-  onChangeDrawingSegments?: (segments: DrawingSegment[]) => void;
+  onChangeDrawingSegments?: React.Dispatch<React.SetStateAction<DrawingSegment[]>>;
   onChangeSegmentDensityFactor?: (segmentId: string, factor: number) => void;
   onDeleteSegment?: (segmentId: string) => void;
+  onRoadStatusChange?: (status: RoadToolStatus) => void;
   drawingFitNonce?: number;
 }
 
@@ -68,7 +82,7 @@ const ringPxToFactor = (distPx: number): number => {
 };
 
 const getSegmentEndAnchor = (seg: DrawingSegment): Waypoint | null => {
-  if (seg.type === 'freehand' && seg.points.length >= 2) {
+  if ((seg.type === 'freehand' || seg.type === 'road') && seg.points.length >= 2) {
     return seg.points[seg.points.length - 1];
   }
   if (seg.type === 'polyline' && seg.vertices.length >= 2) {
@@ -96,6 +110,7 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
   onSelectTracker,
   isDrawingMode = false,
   drawingTool = 'cursor',
+  roadProfile = 'car',
   drawingSegments = [],
   drawingSpacingMeters = 25,
   drawingColor = '#0070f3',
@@ -104,6 +119,7 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
   onChangeDrawingSegments,
   onChangeSegmentDensityFactor,
   onDeleteSegment,
+  onRoadStatusChange,
   drawingFitNonce = 0
 }) => {
   const mapRef = useRef<L.Map | null>(null);
@@ -114,6 +130,7 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
   const onChangeDrawingSegmentsRef = useRef(onChangeDrawingSegments);
   const onChangeSegmentDensityFactorRef = useRef(onChangeSegmentDensityFactor);
   const onDeleteSegmentRef = useRef(onDeleteSegment);
+  const onRoadStatusChangeRef = useRef(onRoadStatusChange);
   const prevFocusedIdRef = useRef<string | null | undefined>(null);
   const lastFollowedPointRef = useRef<string | null>(null);
 
@@ -125,6 +142,7 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
   const [liveDraftSegment, setLiveDraftSegment] = useState<DrawingSegment | null>(null);
   const [cursorWaypoint, setCursorWaypoint] = useState<Waypoint | null>(null);
   const [snappedEndpoint, setSnappedEndpoint] = useState<Waypoint | null>(null);
+  const [hoveredRoadHit, setHoveredRoadHit] = useState<RoadSnapHit | null>(null);
   const [hoveredRingSegmentId, setHoveredRingSegmentId] = useState<string | null>(null);
   const [resizingRingSegmentId, setResizingRingSegmentId] = useState<string | null>(null);
   const [hoveredEraseSegmentId, setHoveredEraseSegmentId] = useState<string | null>(null);
@@ -137,6 +155,14 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
     startPx: L.Point;
     hasDragged: boolean;
   } | null>(null);
+  const roadPressRef = useRef<{
+    startPt: Waypoint;
+    startPx: L.Point;
+    hasDragged: boolean;
+  } | null>(null);
+  const hoveredRoadHitRef = useRef<RoadSnapHit | null>(null);
+  const roadWaysRef = useRef<RoadWay[]>(getCachedRoadWays());
+  const activeRoadControllersRef = useRef<Set<AbortController>>(new Set());
   const rightPanRef = useRef<{
     isPanning: boolean;
     lastX: number;
@@ -152,6 +178,7 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
 
   const isDrawingModeRef = useRef(isDrawingMode);
   const drawingToolRef = useRef(drawingTool);
+  const roadProfileRef = useRef(roadProfile);
   const drawingSegmentsRef = useRef(drawingSegments);
   const drawingSpacingMetersRef = useRef(drawingSpacingMeters);
   const selectedSegmentIdRef = useRef(selectedSegmentId);
@@ -181,14 +208,30 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
   }, [onDeleteSegment]);
 
   useEffect(() => {
+    onRoadStatusChangeRef.current = onRoadStatusChange;
+  }, [onRoadStatusChange]);
+
+  useEffect(() => {
+    roadProfileRef.current = roadProfile;
+    hoveredRoadHitRef.current = null;
+    setHoveredRoadHit(null);
+  }, [roadProfile]);
+
+  useEffect(() => {
     isDrawingModeRef.current = isDrawingMode;
     if (!isDrawingMode) {
       ringResizeRef.current = null;
       hoveredRingSegmentIdRef.current = null;
       hoveredEraseSegmentIdRef.current = null;
+      hoveredRoadHitRef.current = null;
+      roadPressRef.current = null;
+      activeRoadControllersRef.current.forEach((c) => c.abort());
+      activeRoadControllersRef.current.clear();
       setHoveredRingSegmentId(null);
       setResizingRingSegmentId(null);
       setHoveredEraseSegmentId(null);
+      setHoveredRoadHit(null);
+      onRoadStatusChangeRef.current?.('idle');
     }
   }, [isDrawingMode]);
 
@@ -197,9 +240,20 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
     if (!isDrawingMode || drawingTool === 'cursor' || drawingTool === 'eraser') {
       liveDraftRef.current = null;
       freehandPressRef.current = null;
+      roadPressRef.current = null;
       setLiveDraftSegment(null);
       setCursorWaypoint(null);
       setSnappedEndpoint(null);
+    }
+    if (!isDrawingMode || drawingTool !== 'road') {
+      roadPressRef.current = null;
+      hoveredRoadHitRef.current = null;
+      activeRoadControllersRef.current.forEach((c) => c.abort());
+      activeRoadControllersRef.current.clear();
+      setHoveredRoadHit(null);
+      if (drawingTool !== 'road') {
+        onRoadStatusChangeRef.current?.('idle');
+      }
     }
     if (!isDrawingMode || drawingTool !== 'eraser') {
       hoveredEraseSegmentIdRef.current = null;
@@ -207,8 +261,62 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
     }
   }, [drawingTool, isDrawingMode]);
 
+  // Load & cache local OSM Overpass vector road grid for the active map viewport when Road-Snap tool is active
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !isDrawingMode || drawingTool !== 'road') return;
+
+    const zoom = map.getZoom();
+    if (zoom < MAP_INTERACTION_TOKENS.roadGridMinZoom) {
+      hoveredRoadHitRef.current = null;
+      setHoveredRoadHit(null);
+      onRoadStatusChangeRef.current?.('zoom_too_low');
+      return;
+    }
+
+    const b = map.getBounds();
+    const bounds = {
+      south: b.getSouth(),
+      west: b.getWest(),
+      north: b.getNorth(),
+      east: b.getEast()
+    };
+
+    if (isRoadBoundsCached(bounds)) {
+      roadWaysRef.current = getCachedRoadWays();
+      onRoadStatusChangeRef.current?.('idle');
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      onRoadStatusChangeRef.current?.('loading_grid');
+      try {
+        const ways = await fetchOverpassRoads(bounds, controller.signal);
+        if (!controller.signal.aborted) {
+          roadWaysRef.current = ways;
+          onRoadStatusChangeRef.current?.('idle');
+        }
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') {
+          onRoadStatusChangeRef.current?.('idle');
+        }
+      }
+    }, 220);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [isDrawingMode, drawingTool, viewportVersion]);
+
   useEffect(() => {
     drawingSegmentsRef.current = drawingSegments;
+    if (drawingSegments.length === 0 && activeRoadControllersRef.current.size > 0) {
+      activeRoadControllersRef.current.forEach((c) => c.abort());
+      activeRoadControllersRef.current.clear();
+      onRoadStatusChangeRef.current?.('idle');
+    }
   }, [drawingSegments]);
 
   useEffect(() => {
@@ -525,6 +633,7 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
         !isDrawingModeRef.current ||
         liveDraftRef.current ||
         freehandPressRef.current ||
+        roadPressRef.current ||
         rightPanRef.current.isPanning
       ) {
         return;
@@ -592,16 +701,52 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
       if (tool === 'cursor' || tool === 'eraser') return;
       if (e.originalEvent.button !== 0) return;
 
+      const resolveRoadSnapPoint = (latLng: L.LatLng, segments: DrawingSegment[]): {
+        pt: Waypoint;
+        snapEndpoint: Waypoint | null;
+        roadHit: RoadSnapHit | null;
+      } => {
+        const snap = findSnapEndpoint(map, latLng, segments);
+        if (snap) {
+          return { pt: snap, snapEndpoint: snap, roadHit: null };
+        }
+        const rawPt: Waypoint = { lat: latLng.lat, lon: latLng.lng, ele: 75 };
+        const p1 = map.latLngToContainerPoint(latLng);
+        const p2 = L.point(p1.x + MAP_INTERACTION_TOKENS.roadSnapThresholdPx, p1.y);
+        const ll2 = map.containerPointToLatLng(p2);
+        const maxMeters = Math.max(12, Math.min(350, map.distance(latLng, ll2)));
+        const hit = findNearestRoadPoint(
+          rawPt,
+          roadWaysRef.current,
+          roadProfileRef.current,
+          maxMeters
+        );
+        return {
+          pt: hit ? hit.snappedPoint : rawPt,
+          snapEndpoint: null,
+          roadHit: hit
+        };
+      };
+
       const currentSegments = drawingSegmentsRef.current;
       const snap = findSnapEndpoint(map, e.latlng, currentSegments);
-      const startPt: Waypoint = snap || {
-        lat: e.latlng.lat,
-        lon: e.latlng.lng,
-        ele: 75
-      };
+      const startPt: Waypoint =
+        tool === 'road'
+          ? resolveRoadSnapPoint(e.latlng, currentSegments).pt
+          : snap || {
+              lat: e.latlng.lat,
+              lon: e.latlng.lng,
+              ele: 75
+            };
 
       if (tool === 'freehand') {
         freehandPressRef.current = {
+          startPt,
+          startPx: map.latLngToContainerPoint(e.latlng),
+          hasDragged: false
+        };
+      } else if (tool === 'road') {
+        roadPressRef.current = {
           startPt,
           startPx: map.latLngToContainerPoint(e.latlng),
           hasDragged: false
@@ -659,6 +804,10 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
       if (hoveredRingSegmentIdRef.current) {
         setSnappedEndpoint(null);
         setCursorWaypoint(null);
+        if (hoveredRoadHitRef.current) {
+          hoveredRoadHitRef.current = null;
+          setHoveredRoadHit(null);
+        }
         return;
       }
 
@@ -666,11 +815,40 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
       const snap = findSnapEndpoint(map, e.latlng, currentSegments);
       setSnappedEndpoint(snap);
 
-      const activePt: Waypoint = snap || {
+      let activePt: Waypoint = snap || {
         lat: e.latlng.lat,
         lon: e.latlng.lng,
         ele: 75
       };
+
+      if (tool === 'road') {
+        if (snap) {
+          if (hoveredRoadHitRef.current) {
+            hoveredRoadHitRef.current = null;
+            setHoveredRoadHit(null);
+          }
+        } else {
+          const p1 = map.latLngToContainerPoint(e.latlng);
+          const p2 = L.point(p1.x + MAP_INTERACTION_TOKENS.roadSnapThresholdPx, p1.y);
+          const ll2 = map.containerPointToLatLng(p2);
+          const maxMeters = Math.max(12, Math.min(350, map.distance(e.latlng, ll2)));
+          const hit = findNearestRoadPoint(
+            activePt,
+            roadWaysRef.current,
+            roadProfileRef.current,
+            maxMeters
+          );
+          hoveredRoadHitRef.current = hit;
+          setHoveredRoadHit(hit);
+          if (hit) {
+            activePt = hit.snappedPoint;
+          }
+        }
+      } else if (hoveredRoadHitRef.current) {
+        hoveredRoadHitRef.current = null;
+        setHoveredRoadHit(null);
+      }
+
       setCursorWaypoint(activePt);
 
       // Promote freehand press to continuous drag stroke once pointer moves >= 6px
@@ -683,6 +861,29 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
             id: createSegmentId(),
             type: 'freehand',
             points: [press.startPt, { lat: e.latlng.lat, lon: e.latlng.lng, ele: 75 }],
+            isFinished: true,
+            mode: 'drag',
+            densityFactor: 1
+          };
+          liveDraftRef.current = draft;
+          setLiveDraftSegment(draft);
+          return;
+        }
+      }
+
+      // Promote road press to drag trail once pointer moves >= 6px
+      const roadPress = roadPressRef.current;
+      if (tool === 'road' && roadPress && !roadPress.hasDragged) {
+        const curPx = map.latLngToContainerPoint(e.latlng);
+        if (roadPress.startPx.distanceTo(curPx) >= 6) {
+          roadPress.hasDragged = true;
+          const draft: DrawingSegment = {
+            id: createSegmentId(),
+            type: 'road',
+            anchors: [roadPress.startPt],
+            points: [roadPress.startPt, activePt],
+            anchorPointCounts: [1, 2],
+            profile: roadProfileRef.current,
             isFinished: true,
             mode: 'drag',
             densityFactor: 1
@@ -706,6 +907,19 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
         const nextDraft: DrawingSegment = {
           ...draft,
           points: [...draft.points, { lat: e.latlng.lat, lon: e.latlng.lng, ele: 75 }]
+        };
+        liveDraftRef.current = nextDraft;
+        setLiveDraftSegment(nextDraft);
+      } else if (draft.type === 'road') {
+        const lastPt = draft.points[draft.points.length - 1];
+        if (lastPt) {
+          const p1 = map.latLngToContainerPoint([lastPt.lat, lastPt.lon]);
+          const p2 = map.latLngToContainerPoint([activePt.lat, activePt.lon]);
+          if (p1.distanceTo(p2) < 4) return;
+        }
+        const nextDraft: DrawingSegment = {
+          ...draft,
+          points: [...draft.points, activePt]
         };
         liveDraftRef.current = nextDraft;
         setLiveDraftSegment(nextDraft);
@@ -757,9 +971,8 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
           onChangeDrawingSegmentsRef.current?.(updated);
           onSelectSegmentRef.current?.(lastSeg.id);
         } else {
-          // If an earlier segment was still open, finish it cleanly before starting a new click-freehand line
           const cleaned = currentSegments.map(seg =>
-            (seg.type === 'polyline' || seg.type === 'freehand') && !seg.isFinished
+            (seg.type === 'polyline' || seg.type === 'freehand' || seg.type === 'road') && !seg.isFinished
               ? { ...seg, isFinished: true }
               : seg
           );
@@ -778,14 +991,129 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
       }
       freehandPressRef.current = null;
 
-      // Handle drag stroke / ellipse completion
+      // Handle road click (non-drag) anchor placement & async OSRM curve routing
+      const roadPress = roadPressRef.current;
+      if (roadPress && !roadPress.hasDragged) {
+        roadPressRef.current = null;
+        const currentSegments = drawingSegmentsRef.current;
+        const lastSeg = currentSegments[currentSegments.length - 1];
+        const pt = roadPress.startPt;
+        const profile = roadProfileRef.current;
+
+        if (lastSeg && lastSeg.type === 'road' && !lastSeg.isFinished && lastSeg.mode === 'click') {
+          const prevAnchor = lastSeg.anchors[lastSeg.anchors.length - 1];
+          if (prevAnchor) {
+            const p1 = map.latLngToContainerPoint([prevAnchor.lat, prevAnchor.lon]);
+            const p2 = map.latLngToContainerPoint([pt.lat, pt.lon]);
+            if (p1.distanceTo(p2) < 4) {
+              return;
+            }
+          }
+
+          const segId = lastSeg.id;
+          const legIndex = lastSeg.anchors.length - 1;
+          const startCount = lastSeg.points.length;
+
+          // Optimistically add anchor + straight leg immediately, then swap in curved road geometry
+          onChangeDrawingSegmentsRef.current?.((prev) =>
+            prev.map((seg) => {
+              if (seg.id !== segId || seg.type !== 'road') return seg;
+              const prevCounts = seg.anchorPointCounts ?? seg.anchors.map((_, idx) => idx + 1);
+              return {
+                ...seg,
+                anchors: [...seg.anchors, pt],
+                points: [...seg.points, pt],
+                anchorPointCounts: [...prevCounts, seg.points.length + 1],
+                profile
+              };
+            })
+          );
+          onSelectSegmentRef.current?.(segId);
+
+          if (prevAnchor) {
+            const controller = new AbortController();
+            activeRoadControllersRef.current.add(controller);
+            onRoadStatusChangeRef.current?.('routing');
+            fetchRoadRouteSegment(prevAnchor, pt, profile, roadWaysRef.current, controller.signal)
+              .then((res) => {
+                activeRoadControllersRef.current.delete(controller);
+                if (controller.signal.aborted) return;
+                onChangeDrawingSegmentsRef.current?.((prev) =>
+                  prev.map((seg) => {
+                    if (seg.id !== segId || seg.type !== 'road') return seg;
+                    if (seg.anchors.length <= legIndex + 1) return seg;
+                    const counts = seg.anchorPointCounts ?? seg.anchors.map((_, idx) => idx + 1);
+                    const legStartCount = counts[legIndex] ?? startCount;
+                    const legEndCount = counts[legIndex + 1] ?? legStartCount + 1;
+                    const tail = res.points.length >= 2 ? res.points.slice(1) : [pt];
+                    const nextPoints = [
+                      ...seg.points.slice(0, legStartCount),
+                      ...tail,
+                      ...seg.points.slice(legEndCount)
+                    ];
+                    const delta = tail.length - (legEndCount - legStartCount);
+                    const nextCounts = counts.map((c, idx) => (idx >= legIndex + 1 ? c + delta : c));
+                    const nextAnchors = seg.anchors.map((a, idx) =>
+                      idx === legIndex + 1 && tail.length > 0 ? tail[tail.length - 1] : a
+                    );
+                    return {
+                      ...seg,
+                      anchors: nextAnchors,
+                      points: nextPoints,
+                      anchorPointCounts: nextCounts
+                    };
+                  })
+                );
+                if (res.source === 'fallback') {
+                  onRoadStatusChangeRef.current?.('no_match');
+                  setTimeout(() => {
+                    if (drawingToolRef.current === 'road' && activeRoadControllersRef.current.size === 0) {
+                      onRoadStatusChangeRef.current?.('idle');
+                    }
+                  }, 2500);
+                } else if (activeRoadControllersRef.current.size === 0) {
+                  onRoadStatusChangeRef.current?.('idle');
+                }
+              })
+              .catch((err: any) => {
+                activeRoadControllersRef.current.delete(controller);
+                if (err?.name !== 'AbortError' && activeRoadControllersRef.current.size === 0) {
+                  onRoadStatusChangeRef.current?.('idle');
+                }
+              });
+          }
+        } else {
+          const cleaned = currentSegments.map(seg =>
+            (seg.type === 'polyline' || seg.type === 'freehand' || seg.type === 'road') && !seg.isFinished
+              ? { ...seg, isFinished: true }
+              : seg
+          );
+          const newRoadSeg: DrawingSegment = {
+            id: createSegmentId(),
+            type: 'road',
+            anchors: [pt],
+            points: [pt],
+            anchorPointCounts: [1],
+            profile,
+            isFinished: false,
+            mode: 'click',
+            densityFactor: 1
+          };
+          onChangeDrawingSegmentsRef.current?.([...cleaned, newRoadSeg]);
+          onSelectSegmentRef.current?.(newRoadSeg.id);
+        }
+        return;
+      }
+      roadPressRef.current = null;
+
+      // Handle drag stroke / road drag trail / ellipse completion
       const draft = liveDraftRef.current;
       if (!draft) return;
       liveDraftRef.current = null;
       setLiveDraftSegment(null);
 
       const currentSegments = drawingSegmentsRef.current.map(seg =>
-        (seg.type === 'polyline' || seg.type === 'freehand') && !seg.isFinished
+        (seg.type === 'polyline' || seg.type === 'freehand' || seg.type === 'road') && !seg.isFinished
           ? { ...seg, isFinished: true }
           : seg
       );
@@ -803,6 +1131,80 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
           onChangeDrawingSegmentsRef.current?.([...currentSegments, committed]);
           onSelectSegmentRef.current?.(committed.id);
         }
+      } else if (draft.type === 'road') {
+        let pts = draft.points;
+        if (endLatLng && pts.length > 0) {
+          const snap = findSnapEndpoint(map, endLatLng, currentSegments);
+          if (snap) {
+            pts = [...pts.slice(0, -1), snap];
+          } else {
+            const p1 = map.latLngToContainerPoint(endLatLng);
+            const p2 = L.point(p1.x + MAP_INTERACTION_TOKENS.roadSnapThresholdPx, p1.y);
+            const maxMeters = Math.max(12, Math.min(350, map.distance(endLatLng, map.containerPointToLatLng(p2))));
+            const hit = findNearestRoadPoint(
+              { lat: endLatLng.lat, lon: endLatLng.lng, ele: 75 },
+              roadWaysRef.current,
+              draft.profile,
+              maxMeters
+            );
+            if (hit) {
+              pts = [...pts.slice(0, -1), hit.snappedPoint];
+            }
+          }
+        }
+        if (pts.length >= 2) {
+          const segId = draft.id;
+          const profile = draft.profile;
+          const committed: DrawingSegment = {
+            ...draft,
+            anchors: [pts[0], pts[pts.length - 1]],
+            points: pts,
+            anchorPointCounts: [1, pts.length],
+            isFinished: true,
+            mode: 'drag'
+          };
+          onChangeDrawingSegmentsRef.current?.([...currentSegments, committed]);
+          onSelectSegmentRef.current?.(segId);
+
+          const controller = new AbortController();
+          activeRoadControllersRef.current.add(controller);
+          onRoadStatusChangeRef.current?.('routing');
+          matchRoadTrail(pts, profile, roadWaysRef.current, controller.signal)
+            .then((res) => {
+              activeRoadControllersRef.current.delete(controller);
+              if (controller.signal.aborted) return;
+              if (res.points.length >= 2) {
+                onChangeDrawingSegmentsRef.current?.((prev) =>
+                  prev.map((seg) =>
+                    seg.id === segId && seg.type === 'road'
+                      ? {
+                          ...seg,
+                          anchors: [res.points[0], res.points[res.points.length - 1]],
+                          points: res.points,
+                          anchorPointCounts: [1, res.points.length]
+                        }
+                      : seg
+                  )
+                );
+              }
+              if (res.source === 'fallback') {
+                onRoadStatusChangeRef.current?.('no_match');
+                setTimeout(() => {
+                  if (drawingToolRef.current === 'road' && activeRoadControllersRef.current.size === 0) {
+                    onRoadStatusChangeRef.current?.('idle');
+                  }
+                }, 2500);
+              } else if (activeRoadControllersRef.current.size === 0) {
+                onRoadStatusChangeRef.current?.('idle');
+              }
+            })
+            .catch((err: any) => {
+              activeRoadControllersRef.current.delete(controller);
+              if (err?.name !== 'AbortError' && activeRoadControllersRef.current.size === 0) {
+                onRoadStatusChangeRef.current?.('idle');
+              }
+            });
+        }
       } else if (draft.type === 'ellipse') {
         if (draft.radiusLatDeg > 0.00003 || draft.radiusLonDeg > 0.00003) {
           onChangeDrawingSegmentsRef.current?.([...currentSegments, draft]);
@@ -817,7 +1219,7 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
     };
 
     const handleWindowMouseUp = (e: MouseEvent) => {
-      if (liveDraftRef.current || freehandPressRef.current) {
+      if (liveDraftRef.current || freehandPressRef.current || roadPressRef.current) {
         finishInteraction(undefined, e.button);
       }
     };
@@ -825,13 +1227,18 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
     const handleDblClick = () => {
       if (!isDrawingModeRef.current) return;
       const tool = drawingToolRef.current;
-      if (tool !== 'polyline' && tool !== 'freehand') return;
+      if (tool !== 'polyline' && tool !== 'freehand' && tool !== 'road') return;
 
       const currentSegments = drawingSegmentsRef.current;
       const lastSeg = currentSegments[currentSegments.length - 1];
-      if (lastSeg && (lastSeg.type === 'polyline' || lastSeg.type === 'freehand') && !lastSeg.isFinished) {
+      if (
+        lastSeg &&
+        (lastSeg.type === 'polyline' || lastSeg.type === 'freehand' || lastSeg.type === 'road') &&
+        !lastSeg.isFinished
+      ) {
         const updated = currentSegments.map((seg, i) =>
-          i === currentSegments.length - 1 && (seg.type === 'polyline' || seg.type === 'freehand')
+          i === currentSegments.length - 1 &&
+          (seg.type === 'polyline' || seg.type === 'freehand' || seg.type === 'road')
             ? { ...seg, isFinished: true }
             : seg
         );
@@ -882,8 +1289,35 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
         seg.vertices.forEach(addKeyNode);
       } else if (seg.type === 'freehand' && seg.mode === 'click') {
         seg.points.forEach(addKeyNode);
+      } else if (seg.type === 'road') {
+        seg.anchors.forEach(addKeyNode);
       }
     });
+
+    // 0. Nearest OSM road hover highlight & cursor snap preview when Road-Snap tool is active
+    if (drawingTool === 'road' && hoveredRoadHit && !hoveredRingSegmentId) {
+      const roadLatLngs = hoveredRoadHit.way.points.map((p) => [p.lat, p.lon] as [number, number]);
+      L.polyline(roadLatLngs, {
+        color: MAP_INTERACTION_TOKENS.strokeColor.accent,
+        weight: 8,
+        opacity: 0.24,
+        interactive: false
+      }).addTo(group);
+      L.polyline(roadLatLngs, {
+        color: MAP_INTERACTION_TOKENS.strokeColor.accent,
+        weight: 2.5,
+        opacity: 0.88,
+        interactive: false
+      }).addTo(group);
+      L.circleMarker([hoveredRoadHit.snappedPoint.lat, hoveredRoadHit.snappedPoint.lon], {
+        radius: 6,
+        color: MAP_INTERACTION_TOKENS.strokeColor.accent,
+        weight: 2.5,
+        fillColor: '#ffffff',
+        fillOpacity: 1,
+        interactive: false
+      }).addTo(group);
+    }
 
     // 1. Render each segment independently so per-segment density, selection halo & eraser highlight are clear
     effectiveSegments.forEach(seg => {
@@ -1022,8 +1456,8 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
       });
     });
 
-    // 2. Rubber-band dashed guide for unfinished open polyline or click-freehand segment
-    if ((drawingTool === 'polyline' || drawingTool === 'freehand') && cursorWaypoint) {
+    // 2. Rubber-band dashed guide for unfinished open polyline, click-freehand, or click-road segment
+    if ((drawingTool === 'polyline' || drawingTool === 'freehand' || drawingTool === 'road') && cursorWaypoint) {
       const lastSeg = drawingSegments[drawingSegments.length - 1];
       let lastVertex: Waypoint | null = null;
       if (lastSeg && lastSeg.type === 'polyline' && !lastSeg.isFinished && lastSeg.vertices.length >= 1) {
@@ -1031,6 +1465,14 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
       } else if (
         lastSeg &&
         lastSeg.type === 'freehand' &&
+        !lastSeg.isFinished &&
+        lastSeg.mode === 'click' &&
+        lastSeg.points.length >= 1
+      ) {
+        lastVertex = lastSeg.points[lastSeg.points.length - 1];
+      } else if (
+        lastSeg &&
+        lastSeg.type === 'road' &&
         !lastSeg.isFinished &&
         lastSeg.mode === 'click' &&
         lastSeg.points.length >= 1
@@ -1210,6 +1652,7 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
     hoveredRingSegmentId,
     resizingRingSegmentId,
     hoveredEraseSegmentId,
+    hoveredRoadHit,
     ringVisualTick,
     viewportVersion
   ]);

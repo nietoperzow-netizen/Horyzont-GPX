@@ -13,8 +13,9 @@ export interface SimulationConfig {
   isLooping: boolean;
 }
 
-export type DrawingTool = 'cursor' | 'freehand' | 'polyline' | 'ellipse' | 'eraser';
-export type RouteShapeType = 'freehand' | 'polyline' | 'ellipse' | 'mixed';
+export type DrawingTool = 'cursor' | 'freehand' | 'road' | 'polyline' | 'ellipse' | 'eraser';
+export type RoadProfile = 'car' | 'bike' | 'foot';
+export type RouteShapeType = 'freehand' | 'polyline' | 'ellipse' | 'road' | 'mixed';
 
 export type DrawingSegment =
   | {
@@ -23,6 +24,17 @@ export type DrawingSegment =
       points: Waypoint[];
       isFinished?: boolean;
       mode?: 'drag' | 'click';
+      densityFactor?: number;
+    }
+  | {
+      id: string;
+      type: 'road';
+      anchors: Waypoint[];
+      points: Waypoint[];
+      anchorPointCounts?: number[];
+      profile: RoadProfile;
+      isFinished: boolean;
+      mode?: 'click' | 'drag';
       densityFactor?: number;
     }
   | {

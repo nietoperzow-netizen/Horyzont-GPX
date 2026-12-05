@@ -219,7 +219,7 @@ export interface SegmentEndpoint {
 export const getSegmentEndpoints = (segments: DrawingSegment[]): SegmentEndpoint[] => {
   const rawAnchors: Array<{ segmentId: string; kind: 'start' | 'end'; point: Waypoint }> = [];
   segments.forEach(seg => {
-    if (seg.type === 'freehand') {
+    if (seg.type === 'freehand' || seg.type === 'road') {
       if (seg.points.length >= 1) {
         rawAnchors.push({ segmentId: seg.id, kind: 'start', point: seg.points[0] });
         if (seg.points.length >= 2) {
@@ -271,6 +271,9 @@ export const sampleSegment = (seg: DrawingSegment, baseSpacingMeters: number): W
   if (seg.type === 'freehand') {
     return resampleOpenPolyline(seg.points, effectiveSpacing, seg.mode === 'click');
   }
+  if (seg.type === 'road') {
+    return resampleOpenPolyline(seg.points, effectiveSpacing, false);
+  }
   if (seg.type === 'polyline') {
     return resampleOpenPolyline(seg.vertices, effectiveSpacing, true);
   }
@@ -301,7 +304,7 @@ export const inferShapeType = (segments: DrawingSegment[]): RouteShapeType => {
   const types = new Set(segments.map(s => s.type));
   if (types.size === 1) {
     const only = Array.from(types)[0];
-    if (only === 'freehand' || only === 'polyline' || only === 'ellipse') return only;
+    if (only === 'freehand' || only === 'polyline' || only === 'ellipse' || only === 'road') return only;
   }
   return 'mixed';
 };
@@ -313,6 +316,15 @@ export const cloneDrawingSegments = (segments: DrawingSegment[]): DrawingSegment
         ...seg,
         isFinished: true,
         points: seg.points.map((pt) => ({ ...pt }))
+      };
+    }
+    if (seg.type === 'road') {
+      return {
+        ...seg,
+        isFinished: true,
+        anchors: seg.anchors.map((pt) => ({ ...pt })),
+        points: seg.points.map((pt) => ({ ...pt })),
+        anchorPointCounts: seg.anchorPointCounts ? [...seg.anchorPointCounts] : undefined
       };
     }
     if (seg.type === 'polyline') {

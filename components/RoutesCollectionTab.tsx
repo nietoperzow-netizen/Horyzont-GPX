@@ -50,6 +50,7 @@ interface RoutesCollectionTabProps {
     shapeFreehand: string;
     shapePolyline: string;
     shapeEllipse: string;
+    shapeRoad: string;
     shapeMixed: string;
   };
 }
@@ -84,6 +85,8 @@ const RoutesCollectionTab: React.FC<RoutesCollectionTabProps> = ({
         return labels.shapePolyline;
       case 'ellipse':
         return labels.shapeEllipse;
+      case 'road':
+        return labels.shapeRoad;
       default:
         return labels.shapeMixed;
     }

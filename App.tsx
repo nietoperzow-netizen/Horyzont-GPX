@@ -13,9 +13,11 @@ import {
   HelpCircle,
   Users,
   Plus,
-  Route as RouteIcon
+  Route as RouteIcon,
+  Hand,
+  Crosshair
 } from 'lucide-react';
-import { Waypoint, SimulationConfig, LogEntry, TrackerInstance, ExportedSettings, DrawingTool, DrawingSegment, SavedRoute } from './types';
+import { Waypoint, SimulationConfig, LogEntry, TrackerInstance, ExportedSettings, DrawingTool, DrawingSegment, RoadProfile, SavedRoute } from './types';
 import { DEFAULT_CONFIG, DIAGNOSTIC_POINTS, PRESET_ROUTES } from './constants';
 import { sendLocationUpdate, calculateBearing } from './services/traccarService';
 import {
@@ -31,7 +33,7 @@ import {
   waypointsToDrawingSegments
 } from './services/gpxService';
 import { translations, Language } from './translations';
-import SimulationMap from './components/SimulationMap';
+import SimulationMap, { RoadToolStatus } from './components/SimulationMap';
 import DrawingToolbar from './components/DrawingToolbar';
 import RoutesCollectionTab from './components/RoutesCollectionTab';
 import TrackerCard from './components/TrackerCard';
@@ -261,6 +263,8 @@ const App: React.FC = () => {
   const [editingRouteId, setEditingRouteId] = useState<string | null>(null);
   const [drawingFitNonce, setDrawingFitNonce] = useState(0);
   const [drawingTool, setDrawingTool] = useState<DrawingTool>('freehand');
+  const [roadProfile, setRoadProfile] = useState<RoadProfile>('car');
+  const [roadStatus, setRoadStatus] = useState<RoadToolStatus>('idle');
   const [drawingSegments, setDrawingSegments] = useState<DrawingSegment[]>([]);
   const [selectedSegmentId, setSelectedSegmentId] = useState<string | null>(null);
   const [densityLevel, setDensityLevel] = useState<number>(60);
@@ -922,10 +926,10 @@ const App: React.FC = () => {
   };
 
   const handleSelectDrawingTool = (nextTool: DrawingTool) => {
-    if ((drawingTool === 'polyline' || drawingTool === 'freehand') && nextTool !== drawingTool) {
+    if ((drawingTool === 'polyline' || drawingTool === 'freehand' || drawingTool === 'road') && nextTool !== drawingTool) {
       setDrawingSegments(prev =>
         prev.map(seg =>
-          (seg.type === 'polyline' || seg.type === 'freehand') && !seg.isFinished
+          (seg.type === 'polyline' || seg.type === 'freehand' || seg.type === 'road') && !seg.isFinished
             ? { ...seg, isFinished: true }
             : seg
         )
@@ -959,6 +963,25 @@ const App: React.FC = () => {
             : seg
         );
       }
+      if (last.type === 'road' && last.mode === 'click' && last.anchors.length > 1) {
+        const nextAnchors = last.anchors.slice(0, -1);
+        const counts = last.anchorPointCounts;
+        const prevCount =
+          counts && counts.length >= 2
+            ? counts[counts.length - 2]
+            : nextAnchors.length;
+        return prev.map((seg, i) =>
+          i === prev.length - 1 && seg.type === 'road'
+            ? {
+                ...seg,
+                anchors: nextAnchors,
+                points: seg.points.slice(0, Math.max(1, prevCount)),
+                anchorPointCounts: counts ? counts.slice(0, -1) : undefined,
+                isFinished: false
+              }
+            : seg
+        );
+      }
       const next = prev.slice(0, -1);
       if (selectedSegmentId === last.id) {
         setSelectedSegmentId(next.length > 0 ? next[next.length - 1].id : null);
@@ -984,7 +1007,7 @@ const App: React.FC = () => {
     if (drawingPreviewWaypoints.length < 2) return;
     setDrawingSegments(prev =>
       prev.map(seg =>
-        (seg.type === 'polyline' || seg.type === 'freehand') && !seg.isFinished
+        (seg.type === 'polyline' || seg.type === 'freehand' || seg.type === 'road') && !seg.isFinished
           ? { ...seg, isFinished: true }
           : seg
       )
@@ -1655,6 +1678,7 @@ const App: React.FC = () => {
                 shapeFreehand: t('shapeFreehand'),
                 shapePolyline: t('shapePolyline'),
                 shapeEllipse: t('shapeEllipse'),
+                shapeRoad: t('shapeRoad'),
                 shapeMixed: t('shapeMixed')
               }}
             />
@@ -1752,6 +1776,7 @@ const App: React.FC = () => {
                 onSelectTracker={(uid) => setSelectedTrackerUid((prev) => (prev === uid ? null : uid))}
                 isDrawingMode={isDrawingMode}
                 drawingTool={drawingTool}
+                roadProfile={roadProfile}
                 drawingSegments={drawingSegments}
                 drawingSpacingMeters={drawingSpacingMeters}
                 drawingColor={drawingColor}
@@ -1760,6 +1785,7 @@ const App: React.FC = () => {
                 onChangeDrawingSegments={setDrawingSegments}
                 onChangeSegmentDensityFactor={handleChangeSegmentDensityFactor}
                 onDeleteSegment={handleDeleteDrawingSegment}
+                onRoadStatusChange={setRoadStatus}
                 drawingFitNonce={drawingFitNonce}
               />
 
@@ -1799,9 +1825,14 @@ const App: React.FC = () => {
                   onChangeSegmentDensityFactor={handleChangeSegmentDensityFactor}
                   ellipseDimensions={activeEllipseDimensions}
                   onUpdateEllipseDimensions={handleUpdateEllipseDimensions}
+                  roadProfile={roadProfile}
+                  onChangeRoadProfile={setRoadProfile}
+                  roadStatus={roadStatus}
                   labels={{
                     toolCursor: t('toolCursor'),
                     toolFreehand: t('toolFreehand'),
+                    toolRoad: t('toolRoad'),
+                    toolRoadHint: t('toolRoadHint'),
                     toolPolyline: t('toolPolyline'),
                     toolEllipse: t('toolEllipse'),
                     toolEraser: t('toolEraser'),
@@ -1810,6 +1841,14 @@ const App: React.FC = () => {
                     toolClear: t('toolClear'),
                     btnSaveRoute: t('btnSaveRoute'),
                     btnCloseDraw: t('btnCloseDraw'),
+                    labelRoadProfile: t('labelRoadProfile'),
+                    roadProfileCar: t('roadProfileCar'),
+                    roadProfileBike: t('roadProfileBike'),
+                    roadProfileFoot: t('roadProfileFoot'),
+                    roadGridLoading: t('roadGridLoading'),
+                    roadRoutingLoading: t('roadRoutingLoading'),
+                    roadZoomHint: t('roadZoomHint'),
+                    roadNoMatchHint: t('roadNoMatchHint'),
                     labelGpxDensity: t('labelGpxDensity'),
                     labelSegmentDensity: t('labelSegmentDensity'),
                     labelSegmentReset: t('labelSegmentReset'),
@@ -1824,22 +1863,42 @@ const App: React.FC = () => {
           );
         })()}
 
+        {/* Bottom-Left Map Navigation Instruction Pill */}
+        <div className="absolute bottom-4 left-4 z-[400] pointer-events-none hidden sm:flex items-center gap-2 bg-white/92 backdrop-blur-md border border-[#eaeaea] px-3.5 py-1.5 rounded-lg shadow-sm text-[11px] font-medium text-[#666666]">
+          {isDrawingMode ? (
+            <>
+              <Plus className="w-4 h-4 text-[#0070f3] stroke-[2.5] shrink-0" />
+              <span><strong className="font-semibold text-[#171717]">LPM</strong> rysuje / dodaje punkty</span>
+              <span className="text-[#d1d1d6]">·</span>
+              <Hand className="w-3.5 h-3.5 text-[#0070f3] shrink-0" />
+              <span><strong className="font-semibold text-[#171717]">PPM</strong> przesuwa mapę</span>
+            </>
+          ) : (
+            <>
+              <Hand className="w-3.5 h-3.5 text-[#0070f3] shrink-0" />
+              <span>Przytrzymaj <strong className="font-semibold text-[#171717]">LPM</strong> porusza mapą · <strong className="font-semibold text-[#171717]">Klik</strong> zaznacza obiekty</span>
+            </>
+          )}
+        </div>
+
         {/* Overlay Container: Status & HUD Logs */}
-        <MapHudOverlay
-          anyRunning={anyRunning}
-          runningCount={runningCount}
-          totalTrackers={trackers.length}
-          isLooping={config.isLooping}
-          logs={logs}
-          labels={{
-            hudActiveObjects: t('hudActiveObjects'),
-            hudTransmitting: t('hudTransmitting'),
-            hudIdle: t('hudIdle'),
-            loopTitle: t('loopTitle'),
-            on: t('on'),
-            off: t('off')
-          }}
-        />
+        <div className="absolute top-4 right-4 z-[400] pointer-events-none flex flex-col items-end gap-2">
+          <MapHudOverlay
+            anyRunning={anyRunning}
+            runningCount={runningCount}
+            totalTrackers={trackers.length}
+            isLooping={config.isLooping}
+            logs={logs}
+            labels={{
+              hudActiveObjects: t('hudActiveObjects'),
+              hudTransmitting: t('hudTransmitting'),
+              hudIdle: t('hudIdle'),
+              loopTitle: t('loopTitle'),
+              on: t('on'),
+              off: t('off')
+            }}
+          />
+        </div>
       </div>
     </div>
   );
