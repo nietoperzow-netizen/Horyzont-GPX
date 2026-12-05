@@ -13,12 +13,46 @@ export interface SimulationConfig {
   isLooping: boolean;
 }
 
+export type DrawingTool = 'cursor' | 'freehand' | 'polyline' | 'ellipse';
+export type RouteShapeType = 'freehand' | 'polyline' | 'ellipse' | 'mixed';
+
+export type DrawingSegment =
+  | {
+      id: string;
+      type: 'freehand';
+      points: Waypoint[];
+    }
+  | {
+      id: string;
+      type: 'polyline';
+      vertices: Waypoint[];
+      isFinished: boolean;
+    }
+  | {
+      id: string;
+      type: 'ellipse';
+      center: Waypoint;
+      radiusLatDeg: number;
+      radiusLonDeg: number;
+      startAngleRad: number;
+    };
+
+export interface SavedRoute {
+  id: string;
+  name: string;
+  route: Waypoint[];
+  shapeType: RouteShapeType;
+  distanceKm: number;
+  createdAt: string;
+}
+
 export interface TrackerInstance {
   uid: string; // Stable internal key for React/Leaflet layers
   id: string; // Device ID for Traccar (OsmAnd protocol)
   name: string; // Display name
   route: Waypoint[];
   presetId?: string;
+  savedRouteId?: string;
   gpxFileName?: string;
   currentIndex: number;
   isRunning: boolean;
@@ -40,6 +74,7 @@ export interface ExportedTrackerSettings {
   speedMultiplier: number;
   battery: number;
   presetId?: string;
+  savedRouteId?: string;
   gpxFileName?: string;
   route?: Waypoint[];
   isCollapsed?: boolean;
@@ -52,6 +87,7 @@ export interface ExportedSettings {
   globalPrefix: string;
   globalSuffix: string;
   trackers: ExportedTrackerSettings[];
+  savedRoutes?: SavedRoute[];
 }
 
 export interface SimulationStatus {

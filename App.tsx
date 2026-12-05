@@ -1,17 +1,28 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Settings, Play, Pause, Square, Upload, Download, FileJson, MapPin, Activity, Wand2, Info, Repeat, Radio, ShieldAlert, Sparkles, Languages, Map, Github, List, Share2, X, Copy, Link as LinkIcon, Terminal, CheckCircle2, Navigation, Zap, HelpCircle, ChevronDown, ChevronUp, ChevronRight, LayoutTemplate, PartyPopper, GraduationCap, Users, Plus, Trash2 } from 'lucide-react';
-import { Waypoint, SimulationConfig, SimulationStatus, LogEntry, TrackerInstance, ExportedSettings } from './types';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { Settings, Play, Pause, Square, Upload, Download, FileJson, MapPin, Activity, Wand2, Info, Repeat, Radio, ShieldAlert, Sparkles, Languages, Map, Github, List, Share2, X, Copy, Link as LinkIcon, Terminal, CheckCircle2, Navigation, Zap, HelpCircle, ChevronDown, ChevronUp, ChevronRight, LayoutTemplate, PartyPopper, GraduationCap, Users, Plus, Trash2, Pencil, Route as RouteIcon } from 'lucide-react';
+import { Waypoint, SimulationConfig, SimulationStatus, LogEntry, TrackerInstance, ExportedSettings, DrawingTool, DrawingSegment, SavedRoute } from './types';
 import { DEFAULT_CONFIG, DIAGNOSTIC_POINTS, PRESET_ROUTES } from './constants';
 import { sendLocationUpdate, calculateBearing } from './services/traccarService';
-import { parseGpx } from './services/gpxService';
+import {
+  calculateRouteDistanceKm,
+  densityLevelToSpacingMeters,
+  dimensionsMetersToEllipseRadii,
+  getEllipseDimensionsMeters,
+  inferShapeType,
+  parseGpx,
+  segmentsToWaypoints,
+  serializeGpx
+} from './services/gpxService';
 import { generateRoute } from './services/geminiService';
 import { translations, Language } from './translations';
 import SimulationMap from './components/SimulationMap';
+import DrawingToolbar from './components/DrawingToolbar';
+import RoutesCollectionTab from './components/RoutesCollectionTab';
 
 // Types for Tutorial
 type TourStep = {
   targetId: string | null;
-  requiredTab?: 'fleet' | 'config' | 'logs';
+  requiredTab?: 'fleet' | 'routes' | 'config' | 'logs';
   translationKeyTitle: keyof typeof translations['pl'];
   translationKeyDesc: keyof typeof translations['pl'];
   position: 'right' | 'left' | 'top' | 'bottom' | 'center';
@@ -123,6 +134,7 @@ const App: React.FC = () => {
               name: typeof item.name === 'string' ? item.name : `Tracker ${idx + 1}`,
               route: restoredRoute,
               presetId: item.presetId,
+              savedRouteId: item.savedRouteId,
               gpxFileName: item.gpxFileName,
               currentIndex: 0,
               isRunning: false,
@@ -205,13 +217,40 @@ const App: React.FC = () => {
     ];
   });
 
+  // State: Saved Drawn Routes Collection
+  const [savedRoutes, setSavedRoutes] = useState<SavedRoute[]>(() => {
+    try {
+      const raw = localStorage.getItem('traccar_sim_saved_routes');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed.filter(
+            (r: any) => r && typeof r.id === 'string' && typeof r.name === 'string' && Array.isArray(r.route)
+          );
+        }
+      }
+    } catch (e) {
+      console.warn('Failed to restore saved routes from localStorage:', e);
+    }
+    return [];
+  });
+
   // State: UI & Logs
   const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [activeTab, setActiveTab] = useState<'config' | 'fleet' | 'logs'>(() => {
+  const [activeTab, setActiveTab] = useState<'fleet' | 'routes' | 'config' | 'logs'>(() => {
     const saved = localStorage.getItem('traccar_sim_active_tab');
-    return (saved === 'config' || saved === 'fleet' || saved === 'logs') ? saved : 'fleet';
+    return (saved === 'config' || saved === 'fleet' || saved === 'routes' || saved === 'logs') ? saved : 'fleet';
   });
   const [selectedTrackerUid, setSelectedTrackerUid] = useState<string | null>(null);
+
+  // State: GPX Drawing Editor
+  const [isDrawingMode, setIsDrawingMode] = useState(false);
+  const [drawingTargetUid, setDrawingTargetUid] = useState<string | null>(null);
+  const [drawingTool, setDrawingTool] = useState<DrawingTool>('freehand');
+  const [drawingSegments, setDrawingSegments] = useState<DrawingSegment[]>([]);
+  const [densityLevel, setDensityLevel] = useState<number>(60);
+  const [showSaveRouteModal, setShowSaveRouteModal] = useState(false);
+  const [saveRouteNameInput, setSaveRouteNameInput] = useState('');
   
   // Share Modal State
   const [showShareModal, setShowShareModal] = useState(false);
@@ -253,6 +292,14 @@ const App: React.FC = () => {
   }, [activeTab]);
 
   useEffect(() => {
+    try {
+      localStorage.setItem('traccar_sim_saved_routes', JSON.stringify(savedRoutes));
+    } catch (e) {
+      console.warn('Failed to persist saved routes to localStorage:', e);
+    }
+  }, [savedRoutes]);
+
+  useEffect(() => {
     const serializable = trackers.map(tr => ({
       id: tr.id,
       name: tr.name,
@@ -260,6 +307,7 @@ const App: React.FC = () => {
       speedMultiplier: tr.speedMultiplier,
       battery: tr.battery,
       presetId: tr.presetId,
+      savedRouteId: tr.savedRouteId,
       gpxFileName: tr.gpxFileName,
       route: tr.route,
       isCollapsed: Boolean(tr.isCollapsed)
@@ -455,7 +503,7 @@ const App: React.FC = () => {
   // Export & Import Settings Handlers
   const handleExportSettings = () => {
     const payload: ExportedSettings = {
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       config,
       globalPrefix,
@@ -467,10 +515,12 @@ const App: React.FC = () => {
         speedMultiplier: tr.speedMultiplier,
         battery: tr.battery,
         presetId: tr.presetId,
+        savedRouteId: tr.savedRouteId,
         gpxFileName: tr.gpxFileName,
         route: tr.route,
         isCollapsed: Boolean(tr.isCollapsed)
-      }))
+      })),
+      savedRoutes
     };
 
     const json = JSON.stringify(payload, null, 2);
@@ -485,7 +535,7 @@ const App: React.FC = () => {
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
 
-    addLog(`Wyeksportowano ustawienia (${trackers.length} trackerów, serwer, prefix/suffix).`, 'success');
+    addLog(`Wyeksportowano ustawienia (${trackers.length} trackerów, ${savedRoutes.length} tras, serwer).`, 'success');
   };
 
   const handleImportSettings = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -499,7 +549,7 @@ const App: React.FC = () => {
         const content = e.target?.result as string;
         const parsed = JSON.parse(content) as Partial<ExportedSettings>;
 
-        if (!parsed || (typeof parsed !== 'object') || (!parsed.config && !Array.isArray(parsed.trackers))) {
+        if (!parsed || (typeof parsed !== 'object') || (!parsed.config && !Array.isArray(parsed.trackers) && !Array.isArray(parsed.savedRoutes))) {
           addLog('Nieprawidłowy format pliku ustawień (.json).', 'error');
           return;
         }
@@ -523,6 +573,14 @@ const App: React.FC = () => {
           setGlobalSuffix(parsed.globalSuffix);
         }
 
+        if (Array.isArray(parsed.savedRoutes)) {
+          setSavedRoutes(
+            parsed.savedRoutes.filter(
+              (r: any) => r && typeof r.id === 'string' && typeof r.name === 'string' && Array.isArray(r.route)
+            )
+          );
+        }
+
         if (Array.isArray(parsed.trackers) && parsed.trackers.length > 0) {
           const restored: TrackerInstance[] = parsed.trackers.slice(0, 10).map((item, idx) => {
             let route: Waypoint[] = Array.isArray(item.route) ? item.route : [];
@@ -542,6 +600,7 @@ const App: React.FC = () => {
               name: typeof item.name === 'string' ? item.name : `Tracker ${idx + 1}`,
               route,
               presetId: item.presetId,
+              savedRouteId: item.savedRouteId,
               gpxFileName: item.gpxFileName,
               currentIndex: 0,
               isRunning: false,
@@ -640,6 +699,7 @@ const App: React.FC = () => {
           ...t,
           route: waypoints,
           presetId: preset.id,
+          savedRouteId: undefined,
           gpxFileName: undefined,
           currentIndex: 0,
           isRunning: false,
@@ -649,6 +709,37 @@ const App: React.FC = () => {
       }
     } catch (err) {
       addLog(`Failed to parse preset for tracker ${target?.id || uid}`, 'error');
+    }
+  };
+
+  const assignSavedRouteToTracker = (routeId: string, trackerUid: string) => {
+    const saved = savedRoutes.find(r => r.id === routeId);
+    if (!saved) return;
+    const target = trackers.find(t => t.uid === trackerUid);
+    if (!target) return;
+    if (simulationTimersRef.current[trackerUid]) {
+      clearTimeout(simulationTimersRef.current[trackerUid]);
+      delete simulationTimersRef.current[trackerUid];
+    }
+    setTrackers(prev => prev.map(t => t.uid === trackerUid ? {
+      ...t,
+      route: saved.route,
+      presetId: undefined,
+      savedRouteId: saved.id,
+      gpxFileName: undefined,
+      currentIndex: 0,
+      isRunning: false,
+      isWaitingToLoop: false
+    } : t));
+    setSelectedTrackerUid(trackerUid);
+    addLog(`${target.name || target.id} ← ${saved.name} (${saved.route.length} pkt)`, 'success');
+  };
+
+  const handleTrackerRouteSelect = (uid: string, value: string) => {
+    if (value.startsWith('saved:')) {
+      assignSavedRouteToTracker(value.slice(6), uid);
+    } else {
+      assignPresetToTracker(uid, value);
     }
   };
 
@@ -671,6 +762,7 @@ const App: React.FC = () => {
             ...t,
             route: waypoints,
             presetId: undefined,
+            savedRouteId: undefined,
             gpxFileName: file.name,
             currentIndex: 0,
             isRunning: false,
@@ -687,6 +779,192 @@ const App: React.FC = () => {
       }
     };
     reader.readAsText(file);
+  };
+
+  // Drawing Mode & Routes Collection Handlers
+  const drawingSpacingMeters = densityLevelToSpacingMeters(densityLevel);
+
+  const drawingPreviewWaypoints = useMemo(
+    () => (isDrawingMode ? segmentsToWaypoints(drawingSegments, drawingSpacingMeters) : []),
+    [isDrawingMode, drawingSegments, drawingSpacingMeters]
+  );
+
+  const drawingPreviewDistanceKm = useMemo(
+    () => calculateRouteDistanceKm(drawingPreviewWaypoints),
+    [drawingPreviewWaypoints]
+  );
+
+  const activeEllipseSegmentIndex = useMemo(() => {
+    for (let i = drawingSegments.length - 1; i >= 0; i--) {
+      if (drawingSegments[i].type === 'ellipse') {
+        if (drawingTool === 'ellipse' || i === drawingSegments.length - 1) {
+          return i;
+        }
+      }
+    }
+    return -1;
+  }, [drawingSegments, drawingTool]);
+
+  const activeEllipseDimensions = useMemo(() => {
+    if (activeEllipseSegmentIndex < 0) return null;
+    const seg = drawingSegments[activeEllipseSegmentIndex];
+    if (!seg || seg.type !== 'ellipse') return null;
+    const dims = getEllipseDimensionsMeters(seg.center, seg.radiusLatDeg, seg.radiusLonDeg);
+    return { widthMeters: dims.widthMeters, heightMeters: dims.heightMeters };
+  }, [drawingSegments, activeEllipseSegmentIndex]);
+
+  const handleUpdateEllipseDimensions = (widthMeters: number, heightMeters: number) => {
+    if (activeEllipseSegmentIndex < 0) return;
+    setDrawingSegments(prev =>
+      prev.map((seg, idx) => {
+        if (idx !== activeEllipseSegmentIndex || seg.type !== 'ellipse') return seg;
+        const { radiusLatDeg, radiusLonDeg } = dimensionsMetersToEllipseRadii(
+          seg.center,
+          widthMeters,
+          heightMeters
+        );
+        return { ...seg, radiusLatDeg, radiusLonDeg };
+      })
+    );
+  };
+
+  const handleStartDrawing = (targetTrackerUid: string | null) => {
+    setDrawingTargetUid(targetTrackerUid);
+    if (targetTrackerUid) {
+      setSelectedTrackerUid(targetTrackerUid);
+    }
+    setDrawingSegments([]);
+    setDrawingTool('freehand');
+    setIsDrawingMode(true);
+  };
+
+  const handleCloseDrawing = () => {
+    setIsDrawingMode(false);
+    setDrawingSegments([]);
+    setShowSaveRouteModal(false);
+  };
+
+  const handleSelectDrawingTool = (nextTool: DrawingTool) => {
+    if (drawingTool === 'polyline' && nextTool !== 'polyline') {
+      setDrawingSegments(prev =>
+        prev.map(seg =>
+          seg.type === 'polyline' && !seg.isFinished
+            ? { ...seg, isFinished: true }
+            : seg
+        )
+      );
+    }
+    setDrawingTool(nextTool);
+  };
+
+  const handleUndoDrawing = () => {
+    setDrawingSegments(prev => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      if (last.type === 'polyline' && last.vertices.length > 1) {
+        return prev.map((seg, i) =>
+          i === prev.length - 1 && seg.type === 'polyline'
+            ? { ...seg, vertices: seg.vertices.slice(0, -1), isFinished: false }
+            : seg
+        );
+      }
+      return prev.slice(0, -1);
+    });
+  };
+
+  const handleClearDrawing = () => {
+    setDrawingSegments([]);
+  };
+
+  const handleRequestSaveRoute = () => {
+    if (drawingPreviewWaypoints.length < 2) return;
+    setDrawingSegments(prev =>
+      prev.map(seg =>
+        seg.type === 'polyline' && !seg.isFinished
+          ? { ...seg, isFinished: true }
+          : seg
+      )
+    );
+    const targetTracker = drawingTargetUid
+      ? trackers.find(t => t.uid === drawingTargetUid)
+      : null;
+    const defaultName = targetTracker
+      ? (targetTracker.name || targetTracker.id)
+      : (lang === 'pl' ? `Trasa #${savedRoutes.length + 1}` : `Route #${savedRoutes.length + 1}`);
+    setSaveRouteNameInput(defaultName);
+    setShowSaveRouteModal(true);
+  };
+
+  const handleConfirmSaveRoute = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (drawingPreviewWaypoints.length < 2) return;
+
+    const trimmedName = saveRouteNameInput.trim() ||
+      (lang === 'pl' ? `Trasa #${savedRoutes.length + 1}` : `Route #${savedRoutes.length + 1}`);
+
+    const newSavedRoute: SavedRoute = {
+      id: `route_${Math.random().toString(36).slice(2, 9)}_${Date.now().toString(36)}`,
+      name: trimmedName,
+      route: drawingPreviewWaypoints,
+      shapeType: inferShapeType(drawingSegments),
+      distanceKm: drawingPreviewDistanceKm,
+      createdAt: new Date().toISOString()
+    };
+
+    setSavedRoutes(prev => [newSavedRoute, ...prev]);
+
+    const targetUid = drawingTargetUid && trackers.some(t => t.uid === drawingTargetUid)
+      ? drawingTargetUid
+      : null;
+
+    if (targetUid) {
+      if (simulationTimersRef.current[targetUid]) {
+        clearTimeout(simulationTimersRef.current[targetUid]);
+        delete simulationTimersRef.current[targetUid];
+      }
+      const targetTracker = trackers.find(t => t.uid === targetUid);
+      setTrackers(prev => prev.map(t => t.uid === targetUid ? {
+        ...t,
+        route: newSavedRoute.route,
+        presetId: undefined,
+        savedRouteId: newSavedRoute.id,
+        gpxFileName: undefined,
+        currentIndex: 0,
+        isRunning: false,
+        isWaitingToLoop: false
+      } : t));
+      addLog(`Zapisano trasę "${trimmedName}" (${newSavedRoute.route.length} pkt) → ${targetTracker?.name || targetTracker?.id}`, 'success');
+    } else {
+      addLog(`Zapisano trasę "${trimmedName}" (${newSavedRoute.route.length} pkt) w kolekcji.`, 'success');
+    }
+
+    setShowSaveRouteModal(false);
+    setIsDrawingMode(false);
+    setDrawingSegments([]);
+  };
+
+  const handleRenameSavedRoute = (routeId: string, newName: string) => {
+    setSavedRoutes(prev => prev.map(r => r.id === routeId ? { ...r, name: newName } : r));
+  };
+
+  const handleDeleteSavedRoute = (routeId: string) => {
+    setSavedRoutes(prev => prev.filter(r => r.id !== routeId));
+    setTrackers(prev => prev.map(t => t.savedRouteId === routeId ? { ...t, savedRouteId: undefined } : t));
+    addLog(`Usunięto trasę z kolekcji.`, 'info');
+  };
+
+  const handleDownloadSavedRouteGpx = (route: SavedRoute) => {
+    const xml = serializeGpx(route.name, route.route);
+    const blob = new Blob([xml], { type: 'application/gpx+xml' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const safeFileName = route.name.toLowerCase().replace(/[^a-z0-9_-]+/gi, '_').replace(/^_+|_+$/g, '') || 'route';
+    link.href = url;
+    link.download = `${safeFileName}.gpx`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   const toggleTrackerRunning = (uid: string) => {
@@ -984,6 +1262,73 @@ const App: React.FC = () => {
           </div>
       )}
 
+      {/* SAVE DRAWN ROUTE MODAL */}
+      {showSaveRouteModal && (
+        <div className="fixed inset-0 z-[4500] bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmSaveRoute}
+            className="bg-white border border-[#eaeaea] max-w-md w-full rounded-xl shadow-[0_20px_60px_rgba(0,0,0,0.16)] p-6 relative space-y-4"
+          >
+            <button
+              type="button"
+              onClick={() => setShowSaveRouteModal(false)}
+              className="absolute top-4 right-4 text-[#888888] hover:text-[#171717] p-1 rounded-md hover:bg-[#fafafa] transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 bg-[#fafafa] border border-[#eaeaea] rounded-lg flex items-center justify-center">
+                <RouteIcon className="w-4 h-4 text-[#171717]" />
+              </div>
+              <div>
+                <h2 className="text-base font-semibold text-[#171717] tracking-tight">
+                  {t('saveRouteModalTitle')}
+                </h2>
+                <p className="text-[11px] font-mono tabular-nums text-[#666666]">
+                  {drawingPreviewWaypoints.length} pkt · {drawingPreviewDistanceKm.toFixed(2)} km
+                </p>
+              </div>
+            </div>
+
+            <p className="text-xs text-[#666666] leading-relaxed">
+              {drawingTargetUid && trackers.some(tr => tr.uid === drawingTargetUid)
+                ? t('saveRouteModalDescTarget')
+                : t('saveRouteModalDescCollection')}
+            </p>
+
+            <div>
+              <label className="text-[11px] font-medium text-[#666666] mb-1.5 block">
+                {t('labelRouteName')}
+              </label>
+              <input
+                type="text"
+                autoFocus
+                value={saveRouteNameInput}
+                onChange={(e) => setSaveRouteNameInput(e.target.value)}
+                placeholder={t('placeholderRouteName')}
+                className="w-full bg-white border border-[#eaeaea] rounded-md px-3 py-2 text-xs text-[#171717] focus:border-[#171717] focus:ring-2 focus:ring-black/5 outline-none"
+              />
+            </div>
+
+            <div className="flex gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowSaveRouteModal(false)}
+                className="px-4 py-2 bg-white hover:bg-[#fafafa] border border-[#eaeaea] text-[#171717] font-medium text-xs rounded-md transition-colors whitespace-nowrap"
+              >
+                {t('btnCancel')}
+              </button>
+              <button
+                type="submit"
+                className="flex-1 py-2 bg-[#171717] hover:bg-[#2e2e2e] text-white font-medium text-xs rounded-md transition-colors whitespace-nowrap"
+              >
+                {t('btnConfirmSaveRoute')}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* SHARE MODAL */}
       {showShareModal && (
         <div className="fixed inset-0 z-[4000] bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-4">
@@ -1086,11 +1431,11 @@ const App: React.FC = () => {
 
         {/* Segmented Navigation Tabs */}
         <div className="px-4 py-2.5 border-b border-[#eaeaea] bg-[#fafafa] shrink-0">
-          <div className="grid grid-cols-3 gap-1 p-1 bg-[#f4f4f5] border border-[#eaeaea] rounded-lg">
+          <div className="grid grid-cols-4 gap-1 p-1 bg-[#f4f4f5] border border-[#eaeaea] rounded-lg">
             <button 
               id="tour-fleet-tab"
               onClick={() => setActiveTab('fleet')}
-              className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-all flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 ${
+              className={`px-2 py-1.5 text-xs font-medium rounded-md transition-all flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
                 activeTab === 'fleet' 
                   ? 'bg-white text-[#171717] shadow-[0_1px_2px_rgba(0,0,0,0.06)]' 
                   : 'text-[#666666] hover:text-[#171717]'
@@ -1098,12 +1443,26 @@ const App: React.FC = () => {
             >
               <Users className="w-3.5 h-3.5 shrink-0" />
               <span>{t('tabFleet')}</span>
-              <span className="font-mono tabular-nums text-[11px] text-[#888888]">{trackers.length}</span>
+              <span className="font-mono tabular-nums text-[10px] text-[#888888]">{trackers.length}</span>
+            </button>
+            <button 
+              onClick={() => setActiveTab('routes')}
+              className={`px-2 py-1.5 text-xs font-medium rounded-md transition-all flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+                activeTab === 'routes' 
+                  ? 'bg-white text-[#171717] shadow-[0_1px_2px_rgba(0,0,0,0.06)]' 
+                  : 'text-[#666666] hover:text-[#171717]'
+              }`}
+            >
+              <RouteIcon className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('tabRoutes')}</span>
+              {savedRoutes.length > 0 && (
+                <span className="font-mono tabular-nums text-[10px] text-[#888888]">{savedRoutes.length}</span>
+              )}
             </button>
             <button 
               id="tour-server-config"
               onClick={() => setActiveTab('config')}
-              className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-all flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 ${
+              className={`px-2 py-1.5 text-xs font-medium rounded-md transition-all flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
                 activeTab === 'config' 
                   ? 'bg-white text-[#171717] shadow-[0_1px_2px_rgba(0,0,0,0.06)]' 
                   : 'text-[#666666] hover:text-[#171717]'
@@ -1114,7 +1473,7 @@ const App: React.FC = () => {
             </button>
             <button 
                onClick={() => setActiveTab('logs')}
-               className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-all flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 ${
+               className={`px-2 py-1.5 text-xs font-medium rounded-md transition-all flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
                  activeTab === 'logs' 
                    ? 'bg-white text-[#171717] shadow-[0_1px_2px_rgba(0,0,0,0.06)]' 
                    : 'text-[#666666] hover:text-[#171717]'
@@ -1123,7 +1482,7 @@ const App: React.FC = () => {
               <Terminal className="w-3.5 h-3.5 shrink-0" />
               <span>{t('tabLogs')}</span>
               {logs.length > 0 && (
-                <span className="font-mono tabular-nums text-[11px] text-[#888888]">{logs.length}</span>
+                <span className="font-mono tabular-nums text-[10px] text-[#888888]">{logs.length}</span>
               )}
             </button>
           </div>
@@ -1300,6 +1659,18 @@ const App: React.FC = () => {
 
                         <div className="flex items-center gap-0.5 shrink-0">
                           <button
+                            onClick={(e) => { e.stopPropagation(); handleStartDrawing(tracker.uid); }}
+                            className={`px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap ${
+                              isDrawingMode && drawingTargetUid === tracker.uid
+                                ? 'bg-[#171717] text-white'
+                                : 'text-[#171717] bg-[#fafafa] hover:bg-[#f4f4f5] border border-[#eaeaea]'
+                            }`}
+                            title={t('btnDrawRoute')}
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span className="hidden sm:inline">{t('btnDrawRoute')}</span>
+                          </button>
+                          <button
                             onClick={(e) => { e.stopPropagation(); toggleTrackerCollapsed(tracker.uid); }}
                             className="text-[#888888] hover:text-[#171717] p-1.5 rounded-md hover:bg-[#fafafa] transition-colors"
                             title={t('titleCollapseCard')}
@@ -1321,12 +1692,21 @@ const App: React.FC = () => {
                         <div className="col-span-5">
                           <label className="text-[11px] font-medium text-[#666666] block mb-1">{t('labelPresetGpx')}</label>
                           <select 
-                            onChange={(e) => assignPresetToTracker(tracker.uid, e.target.value)}
+                            onChange={(e) => handleTrackerRouteSelect(tracker.uid, e.target.value)}
                             onClick={(e) => e.stopPropagation()}
-                            value={tracker.presetId || ''}
+                            value={tracker.savedRouteId ? `saved:${tracker.savedRouteId}` : (tracker.presetId || '')}
                             className="w-full bg-white border border-[#eaeaea] hover:border-[#d4d4d8] rounded-md px-2 py-1.5 text-xs text-[#171717] outline-none focus:border-[#171717] transition-colors"
                           >
                             <option value="" disabled>{t('selectPlaceholder')}</option>
+                            {savedRoutes.length > 0 && (
+                              <optgroup label={t('savedRoutesGroupLabel')}>
+                                {savedRoutes.map(sr => (
+                                  <option key={sr.id} value={`saved:${sr.id}`}>
+                                    ★ {sr.name}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
                             {PRESET_ROUTES.map(p => (
                               <option key={p.id} value={p.id}>{p.name[lang]}</option>
                             ))}
@@ -1522,6 +1902,35 @@ const App: React.FC = () => {
             </div>
           )}
 
+          {/* ROUTES COLLECTION TAB */}
+          {activeTab === 'routes' && (
+            <RoutesCollectionTab
+              savedRoutes={savedRoutes}
+              trackers={trackers}
+              selectedTrackerUid={selectedTrackerUid}
+              onStartDrawing={handleStartDrawing}
+              onRenameRoute={handleRenameSavedRoute}
+              onAssignRouteToTracker={assignSavedRouteToTracker}
+              onDownloadRouteGpx={handleDownloadSavedRouteGpx}
+              onDeleteRoute={handleDeleteSavedRoute}
+              labels={{
+                routesTabTitle: t('routesTabTitle'),
+                routesTabSubtitle: t('routesTabSubtitle'),
+                btnDrawNewRoute: t('btnDrawNewRoute'),
+                routesEmptyTitle: t('routesEmptyTitle'),
+                routesEmptyDesc: t('routesEmptyDesc'),
+                ctxAssignToTracker: t('ctxAssignToTracker'),
+                ctxRightClickHint: t('ctxRightClickHint'),
+                btnDownloadGpx: t('btnDownloadGpx'),
+                btnDeleteRoute: t('btnDeleteRoute'),
+                shapeFreehand: t('shapeFreehand'),
+                shapePolyline: t('shapePolyline'),
+                shapeEllipse: t('shapeEllipse'),
+                shapeMixed: t('shapeMixed')
+              }}
+            />
+          )}
+
           {/* LOGS TAB */}
           {activeTab === 'logs' && (
              <div className="bg-white border border-[#eaeaea] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(0,0,0,0.03)] flex flex-col min-h-[280px]">
@@ -1597,13 +2006,86 @@ const App: React.FC = () => {
 
       {/* MAIN MAP AREA */}
       <div className="flex-1 min-h-[320px] relative bg-[#f5f5f5] transition-opacity opacity-100" id="tour-map-area">
-        <SimulationMap
-          trackers={trackers}
-          globalSpeedMultiplier={config.speedMultiplier}
-          focusedTrackerId={selectedTrackerUid}
-          onClearFocus={() => setSelectedTrackerUid(null)}
-          onSelectTracker={(uid) => setSelectedTrackerUid(prev => prev === uid ? null : uid)}
-        />
+        {(() => {
+          const drawingTarget = drawingTargetUid
+            ? trackers.find(tr => tr.uid === drawingTargetUid) || null
+            : null;
+          const drawingColor = drawingTarget?.color || '#0070f3';
+
+          return (
+            <>
+              <SimulationMap
+                trackers={trackers}
+                globalSpeedMultiplier={config.speedMultiplier}
+                focusedTrackerId={selectedTrackerUid}
+                onClearFocus={() => setSelectedTrackerUid(null)}
+                onSelectTracker={(uid) => setSelectedTrackerUid(prev => prev === uid ? null : uid)}
+                isDrawingMode={isDrawingMode}
+                drawingTool={drawingTool}
+                drawingSegments={drawingSegments}
+                drawingSpacingMeters={drawingSpacingMeters}
+                drawingColor={drawingColor}
+                onChangeDrawingSegments={setDrawingSegments}
+              />
+
+              {/* Drawing Target Pill Banner */}
+              {isDrawingMode && (
+                <div className="absolute top-4 left-14 z-[1100] bg-white/95 backdrop-blur-md border border-[#eaeaea] rounded-lg px-3 py-1.5 shadow-[0_4px_16px_rgba(0,0,0,0.08)] flex items-center gap-2 text-xs pointer-events-none">
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: drawingColor }}
+                  />
+                  {drawingTarget ? (
+                    <>
+                      <span className="text-[#666666]">{t('drawModeBannerTarget')}</span>
+                      <span className="font-semibold text-[#171717]">
+                        {drawingTarget.name || drawingTarget.id}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="font-medium text-[#171717]">{t('drawModeBannerCollection')}</span>
+                  )}
+                </div>
+              )}
+
+              {/* Floating Drawing Toolbar */}
+              {isDrawingMode && (
+                <DrawingToolbar
+                  activeTool={drawingTool}
+                  onSelectTool={handleSelectDrawingTool}
+                  densityLevel={densityLevel}
+                  onChangeDensity={setDensityLevel}
+                  spacingMeters={drawingSpacingMeters}
+                  pointCount={drawingPreviewWaypoints.length}
+                  distanceKm={drawingPreviewDistanceKm}
+                  canUndo={drawingSegments.length > 0}
+                  canSave={drawingPreviewWaypoints.length >= 2}
+                  onUndo={handleUndoDrawing}
+                  onClear={handleClearDrawing}
+                  onSave={handleRequestSaveRoute}
+                  onClose={handleCloseDrawing}
+                  ellipseDimensions={activeEllipseDimensions}
+                  onUpdateEllipseDimensions={handleUpdateEllipseDimensions}
+                  labels={{
+                    toolCursor: t('toolCursor'),
+                    toolFreehand: t('toolFreehand'),
+                    toolPolyline: t('toolPolyline'),
+                    toolEllipse: t('toolEllipse'),
+                    toolUndo: t('toolUndo'),
+                    toolClear: t('toolClear'),
+                    btnSaveRoute: t('btnSaveRoute'),
+                    btnCloseDraw: t('btnCloseDraw'),
+                    labelGpxDensity: t('labelGpxDensity'),
+                    labelDensitySpacing: t('labelDensitySpacing'),
+                    labelEllipseWidth: t('labelEllipseWidth'),
+                    labelEllipseLength: t('labelEllipseLength'),
+                    snapActiveHint: t('snapActiveHint')
+                  }}
+                />
+              )}
+            </>
+          );
+        })()}
         
         {/* Overlay Container: Status & HUD Logs */}
         <div 
