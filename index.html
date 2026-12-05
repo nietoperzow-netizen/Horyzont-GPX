@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="pl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/png" href="/assets/aistudio/obraz_615bab60.png" />
+    <title>Horyzont GPX — Traccar OsmAnd Simulator</title>
+    <meta name="description" content="Symulator urządzeń GPS/GPX dla serwerów Traccar (protokół OsmAnd) z obsługą floty trackerów i podglądem mapy na żywo." />
+    <meta property="og:title" content="Horyzont GPX — Traccar OsmAnd Simulator" />
+    <meta property="og:description" content="Symulator urządzeń GPS/GPX dla serwerów Traccar (protokół OsmAnd) z obsługą floty trackerów." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      tailwind.config = {
+        theme: {
+          extend: {
+            fontFamily: {
+              sans: ['"Plus Jakarta Sans"', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
+              mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+            },
+          },
+        },
+      };
+    </script>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+     integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+     crossorigin=""/>
+    <style>
+      body {
+        font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+        background-color: #fafafa;
+        color: #171717;
+      }
+      /* Crisp Vercel-style Leaflet controls & tooltips */
+      .leaflet-control-zoom {
+        border: 1px solid #eaeaea !important;
+        border-radius: 8px !important;
+        overflow: hidden;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06) !important;
+      }
+      .leaflet-control-zoom a {
+        background-color: #ffffff !important;
+        color: #171717 !important;
+        border-bottom-color: #eaeaea !important;
+        width: 30px !important;
+        height: 30px !important;
+        line-height: 29px !important;
+        font-weight: 500 !important;
+      }
+      .leaflet-control-zoom a:hover {
+        background-color: #fafafa !important;
+        color: #000000 !important;
+      }
+      .leaflet-tooltip {
+        background-color: #ffffff !important;
+        border: 1px solid #eaeaea !important;
+        border-radius: 6px !important;
+        color: #171717 !important;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08) !important;
+        font-family: 'Plus Jakarta Sans', sans-serif !important;
+        font-size: 11px !important;
+        padding: 6px 8px !important;
+      }
+      .leaflet-tooltip-top:before {
+        border-top-color: #ffffff !important;
+      }
+      /* Subtle light scrollbar */
+      ::-webkit-scrollbar {
+        width: 6px;
+        height: 6px;
+      }
+      ::-webkit-scrollbar-track {
+        background: transparent;
+      }
+      ::-webkit-scrollbar-thumb {
+        background: #d4d4d8;
+        border-radius: 9999px;
+      }
+      ::-webkit-scrollbar-thumb:hover {
+        background: #a1a1aa;
+      }
+    </style>
+  <script type="importmap">
+{
+  "imports": {
+    "react-dom/": "https://esm.sh/react-dom@^19.2.3/",
+    "lucide-react": "https://esm.sh/lucide-react@^0.562.0",
+    "leaflet": "https://esm.sh/leaflet@^1.9.4",
+    "@google/genai": "https://esm.sh/@google/genai@^1.34.0",
+    "react/": "https://esm.sh/react@^19.2.3/",
+    "react": "https://esm.sh/react@^19.2.3"
+  }
+}
+</script>
+</head>
+  <body class="bg-[#fafafa] text-[#171717] antialiased selection:bg-[#0070f3]/15 selection:text-[#0070f3]">
+    <div id="root"></div>
+    <script type="module" src="/index.tsx"></script>
+  </body>
+</html>

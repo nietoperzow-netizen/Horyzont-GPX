@@ -1,0 +1,6 @@
+{
+  "name": "Horyzont GPX",
+  "description": "A sophisticated GPS/GPX simulator for Traccar servers. Simulate moving devices using GPX.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
