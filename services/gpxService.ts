@@ -264,6 +264,54 @@ export const getSegmentEndpoints = (segments: DrawingSegment[]): SegmentEndpoint
   return merged;
 };
 
+const simplifyPolylineMeters = (points: Waypoint[], toleranceMeters: number): Waypoint[] => {
+  if (points.length <= 2) return points;
+  const cosLat = Math.max(0.1, Math.cos((points[0].lat * Math.PI) / 180));
+  const originLat = points[0].lat;
+  const originLon = points[0].lon;
+  const toXY = (pt: Waypoint) => ({
+    x: (pt.lon - originLon) * 111320 * cosLat,
+    y: (pt.lat - originLat) * 110540
+  });
+
+  const perpendicularDist = (p: Waypoint, a: Waypoint, b: Waypoint): number => {
+    const pp = toXY(p);
+    const pa = toXY(a);
+    const pb = toXY(b);
+    const dx = pb.x - pa.x;
+    const dy = pb.y - pa.y;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq <= 1e-6) return Math.hypot(pp.x - pa.x, pp.y - pa.y);
+    const t = Math.max(0, Math.min(1, ((pp.x - pa.x) * dx + (pp.y - pa.y) * dy) / lenSq));
+    return Math.hypot(pp.x - (pa.x + dx * t), pp.y - (pa.y + dy * t));
+  };
+
+  const keep = new Uint8Array(points.length);
+  keep[0] = 1;
+  keep[points.length - 1] = 1;
+  const stack: Array<[number, number]> = [[0, points.length - 1]];
+
+  while (stack.length > 0) {
+    const [start, end] = stack.pop()!;
+    if (end - start <= 1) continue;
+    let maxDist = 0;
+    let maxIdx = -1;
+    for (let i = start + 1; i < end; i++) {
+      const d = perpendicularDist(points[i], points[start], points[end]);
+      if (d > maxDist) {
+        maxDist = d;
+        maxIdx = i;
+      }
+    }
+    if (maxIdx !== -1 && maxDist > toleranceMeters) {
+      keep[maxIdx] = 1;
+      stack.push([start, maxIdx], [maxIdx, end]);
+    }
+  }
+
+  return points.filter((_, idx) => keep[idx] === 1);
+};
+
 export const sampleSegment = (seg: DrawingSegment, baseSpacingMeters: number): Waypoint[] => {
   const factor = Math.max(0.2, Math.min(4, seg.densityFactor ?? 1));
   const effectiveSpacing = Math.max(3, baseSpacingMeters / factor);
@@ -272,7 +320,8 @@ export const sampleSegment = (seg: DrawingSegment, baseSpacingMeters: number): W
     return resampleOpenPolyline(seg.points, effectiveSpacing, seg.mode === 'click');
   }
   if (seg.type === 'road') {
-    return resampleOpenPolyline(seg.points, effectiveSpacing, false);
+    const shapePreserved = simplifyPolylineMeters(seg.points, 3.5);
+    return resampleOpenPolyline(shapePreserved, effectiveSpacing, true);
   }
   if (seg.type === 'polyline') {
     return resampleOpenPolyline(seg.vertices, effectiveSpacing, true);

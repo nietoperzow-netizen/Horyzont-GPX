@@ -10,6 +10,7 @@ import {
 import {
   fetchOverpassRoads,
   fetchRoadRouteSegment,
+  findLocalRoadPath,
   findNearestRoadPoint,
   getCachedRoadWays,
   isRoadBoundsCached,
@@ -110,7 +111,7 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
   onSelectTracker,
   isDrawingMode = false,
   drawingTool = 'cursor',
-  roadProfile = 'car',
+  roadProfile = 'car' as RoadProfile,
   drawingSegments = [],
   drawingSpacingMeters = 25,
   drawingColor = '#0070f3',
@@ -871,11 +872,11 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
         }
       }
 
-      // Promote road press to drag trail once pointer moves >= 6px
+      // Promote road press to drag trail once pointer moves >= 14px (prevents accidental drag on clicks)
       const roadPress = roadPressRef.current;
       if (tool === 'road' && roadPress && !roadPress.hasDragged) {
         const curPx = map.latLngToContainerPoint(e.latlng);
-        if (roadPress.startPx.distanceTo(curPx) >= 6) {
+        if (roadPress.startPx.distanceTo(curPx) >= 14) {
           roadPress.hasDragged = true;
           const draft: DrawingSegment = {
             id: createSegmentId(),
@@ -1014,16 +1015,23 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
           const legIndex = lastSeg.anchors.length - 1;
           const startCount = lastSeg.points.length;
 
-          // Optimistically add anchor + straight leg immediately, then swap in curved road geometry
+          // Compute instant synchronous local road preview while Valhalla/OSRM resolves full street path
+          const localOptimistic = prevAnchor
+            ? findLocalRoadPath(prevAnchor, pt, roadWaysRef.current, profile)
+            : null;
+          const optimisticTail =
+            localOptimistic && localOptimistic.length >= 2 ? localOptimistic.slice(1) : [pt];
+
           onChangeDrawingSegmentsRef.current?.((prev) =>
             prev.map((seg) => {
               if (seg.id !== segId || seg.type !== 'road') return seg;
               const prevCounts = seg.anchorPointCounts ?? seg.anchors.map((_, idx) => idx + 1);
+              const nextPoints = [...seg.points, ...optimisticTail];
               return {
                 ...seg,
                 anchors: [...seg.anchors, pt],
-                points: [...seg.points, pt],
-                anchorPointCounts: [...prevCounts, seg.points.length + 1],
+                points: nextPoints,
+                anchorPointCounts: [...prevCounts, nextPoints.length],
                 profile
               };
             })
@@ -1046,16 +1054,25 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
                     const legStartCount = counts[legIndex] ?? startCount;
                     const legEndCount = counts[legIndex + 1] ?? legStartCount + 1;
                     const tail = res.points.length >= 2 ? res.points.slice(1) : [pt];
+                    const snapStart =
+                      legIndex === 0 && res.source !== 'fallback' && res.points.length >= 2
+                        ? res.points[0]
+                        : null;
+                    const headSlice = snapStart
+                      ? [snapStart, ...seg.points.slice(1, legStartCount)]
+                      : seg.points.slice(0, legStartCount);
                     const nextPoints = [
-                      ...seg.points.slice(0, legStartCount),
+                      ...headSlice,
                       ...tail,
                       ...seg.points.slice(legEndCount)
                     ];
                     const delta = tail.length - (legEndCount - legStartCount);
                     const nextCounts = counts.map((c, idx) => (idx >= legIndex + 1 ? c + delta : c));
-                    const nextAnchors = seg.anchors.map((a, idx) =>
-                      idx === legIndex + 1 && tail.length > 0 ? tail[tail.length - 1] : a
-                    );
+                    const nextAnchors = seg.anchors.map((a, idx) => {
+                      if (idx === 0 && snapStart) return snapStart;
+                      if (idx === legIndex + 1 && tail.length > 0) return tail[tail.length - 1];
+                      return a;
+                    });
                     return {
                       ...seg,
                       anchors: nextAnchors,
@@ -1322,12 +1339,13 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
     // 1. Render each segment independently so per-segment density, selection halo & eraser highlight are clear
     effectiveSegments.forEach(seg => {
       const segPoints = sampleSegment(seg, drawingSpacingMeters);
+      const linePoints = seg.type === 'road' && seg.points.length >= 2 ? seg.points : segPoints;
       const isSelected = seg.id === selectedSegmentId;
       const isEraseHovered = drawingTool === 'eraser' && seg.id === hoveredEraseSegmentId;
       const segmentStrokeColor = isEraseHovered ? MAP_INTERACTION_TOKENS.strokeColor.danger : drawingColor;
 
-      if (segPoints.length >= 2) {
-        const latLngs = segPoints.map(p => [p.lat, p.lon] as [number, number]);
+      if (linePoints.length >= 2) {
+        const latLngs = linePoints.map(p => [p.lat, p.lon] as [number, number]);
 
         if (isEraseHovered) {
           L.polyline(latLngs, {
@@ -1481,19 +1499,28 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
       }
 
       if (lastVertex) {
-        L.polyline(
-          [
-            [lastVertex.lat, lastVertex.lon],
-            [cursorWaypoint.lat, cursorWaypoint.lon]
-          ],
-          {
-            color: MAP_INTERACTION_TOKENS.strokeColor.accent,
-            weight: 2,
-            dashArray: '5 5',
-            opacity: 0.85,
-            interactive: false
+        let previewCoords: [number, number][] = [
+          [lastVertex.lat, lastVertex.lon],
+          [cursorWaypoint.lat, cursorWaypoint.lon]
+        ];
+        if (drawingTool === 'road' && lastSeg?.type === 'road') {
+          const localPreview = findLocalRoadPath(
+            lastVertex,
+            cursorWaypoint,
+            roadWaysRef.current,
+            roadProfile
+          );
+          if (localPreview && localPreview.length >= 2) {
+            previewCoords = localPreview.map((p) => [p.lat, p.lon] as [number, number]);
           }
-        ).addTo(group);
+        }
+        L.polyline(previewCoords, {
+          color: MAP_INTERACTION_TOKENS.strokeColor.accent,
+          weight: 2.2,
+          dashArray: '5 5',
+          opacity: 0.9,
+          interactive: false
+        }).addTo(group);
       }
     }
 
@@ -1642,6 +1669,7 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
   }, [
     isDrawingMode,
     drawingTool,
+    roadProfile,
     drawingSegments,
     liveDraftSegment,
     drawingSpacingMeters,
