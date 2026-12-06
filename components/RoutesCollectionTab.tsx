@@ -1,14 +1,17 @@
 import React, { useState } from 'react';
 import {
   Download,
+  FileCode,
   Pencil,
   Plus,
   Route as RouteIcon,
   Trash2,
+  Upload,
   UserCheck
 } from 'lucide-react';
 import { SavedRoute, TrackerInstance } from '../types';
 import RouteSilhouette from './RouteSilhouette';
+import { GitHubIcon } from './GitHubImportModal';
 import {
   Badge,
   Button,
@@ -35,10 +38,14 @@ interface RoutesCollectionTabProps {
   onCreateTrackerWithRoute: (routeId: string) => void;
   onDownloadRouteGpx: (route: SavedRoute) => void;
   onDeleteRoute: (routeId: string) => void;
+  onOpenGithubImport?: () => void;
+  onUploadGpxFile?: (e: React.ChangeEvent<HTMLInputElement>) => void;
   labels: {
     routesTabTitle: string;
     routesTabSubtitle: string;
     btnDrawNewRoute: string;
+    btnImportGithub?: string;
+    btnImportGpxFile?: string;
     routesEmptyTitle: string;
     routesEmptyDesc: string;
     ctxAssignToTracker: string;
@@ -52,6 +59,9 @@ interface RoutesCollectionTabProps {
     shapeEllipse: string;
     shapeRoad: string;
     shapeMixed: string;
+    shapeImported?: string;
+    githubOriginLabel?: string;
+    localFileOriginLabel?: string;
   };
 }
 
@@ -73,6 +83,8 @@ const RoutesCollectionTab: React.FC<RoutesCollectionTabProps> = ({
   onCreateTrackerWithRoute,
   onDownloadRouteGpx,
   onDeleteRoute,
+  onOpenGithubImport,
+  onUploadGpxFile,
   labels
 }) => {
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
@@ -87,6 +99,8 @@ const RoutesCollectionTab: React.FC<RoutesCollectionTabProps> = ({
         return labels.shapeEllipse;
       case 'road':
         return labels.shapeRoad;
+      case 'imported':
+        return labels.shapeImported || 'Wczytana';
       default:
         return labels.shapeMixed;
     }
@@ -111,16 +125,47 @@ const RoutesCollectionTab: React.FC<RoutesCollectionTabProps> = ({
   return (
     <div className="space-y-3.5 relative">
       {/* Header */}
-      <CardHeader>
-        <div className="min-w-0">
-          <CardTitle>{labels.routesTabTitle}</CardTitle>
+      <Card className="p-3.5 space-y-3">
+        <div>
+          <CardTitle className="whitespace-nowrap">{labels.routesTabTitle}</CardTitle>
           <CardDescription className="mt-0.5">{labels.routesTabSubtitle}</CardDescription>
         </div>
-        <Button variant="primary" size="sm" onClick={() => onStartDrawing(selectedTrackerUid)}>
-          <Plus className="w-3.5 h-3.5" />
-          <span>{labels.btnDrawNewRoute}</span>
-        </Button>
-      </CardHeader>
+        <div className="flex items-center gap-1.5 flex-wrap pt-2.5 border-t border-[#f0f0f0]">
+          {onOpenGithubImport && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={onOpenGithubImport}
+              className="px-2.5"
+              title={labels.btnImportGithub || 'Importuj z GitHub'}
+            >
+              <GitHubIcon className="w-3.5 h-3.5" />
+              <span>{labels.btnImportGithub || 'Z GitHuba'}</span>
+            </Button>
+          )}
+
+          {onUploadGpxFile && (
+            <label
+              title={labels.btnImportGpxFile || 'Wgraj plik .gpx'}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-[#eaeaea] bg-white hover:bg-[#fafafa] text-[#171717] cursor-pointer transition-colors"
+            >
+              <Upload className="w-3.5 h-3.5 text-[#666666]" />
+              <span>{labels.btnImportGpxFile || 'Wgraj .gpx'}</span>
+              <input
+                type="file"
+                accept=".gpx"
+                onChange={onUploadGpxFile}
+                className="sr-only"
+              />
+            </label>
+          )}
+
+          <Button variant="primary" size="sm" onClick={() => onStartDrawing(selectedTrackerUid)} className="ml-auto">
+            <Plus className="w-3.5 h-3.5" />
+            <span>{labels.btnDrawNewRoute}</span>
+          </Button>
+        </div>
+      </Card>
 
       {/* Empty State */}
       {savedRoutes.length === 0 ? (
@@ -132,10 +177,18 @@ const RoutesCollectionTab: React.FC<RoutesCollectionTabProps> = ({
             <h3 className="text-xs font-semibold text-[#171717]">{labels.routesEmptyTitle}</h3>
             <p className="text-xs text-[#666666] leading-relaxed">{labels.routesEmptyDesc}</p>
           </div>
-          <Button variant="primary" size="md" onClick={() => onStartDrawing(selectedTrackerUid)}>
-            <Pencil className="w-3.5 h-3.5" />
-            <span>{labels.btnDrawNewRoute}</span>
-          </Button>
+          <div className="flex items-center justify-center gap-2 pt-1 flex-wrap">
+            {onOpenGithubImport && (
+              <Button variant="secondary" size="md" onClick={onOpenGithubImport}>
+                <GitHubIcon className="w-3.5 h-3.5" />
+                <span>{labels.btnImportGithub || 'Z GitHuba'}</span>
+              </Button>
+            )}
+            <Button variant="primary" size="md" onClick={() => onStartDrawing(selectedTrackerUid)}>
+              <Pencil className="w-3.5 h-3.5" />
+              <span>{labels.btnDrawNewRoute}</span>
+            </Button>
+          </div>
         </Card>
       ) : (
         <div className="space-y-2.5">
@@ -147,6 +200,10 @@ const RoutesCollectionTab: React.FC<RoutesCollectionTabProps> = ({
           {savedRoutes.map((route) => {
             const assignedTracker = trackers.find(t => t.savedRouteId === route.id);
             const accent = assignedTracker?.color || '#171717';
+            const isImported =
+              route.shapeType === 'imported' ||
+              route.sourceOrigin === 'github' ||
+              route.sourceOrigin === 'local_file';
 
             return (
               <Card
@@ -161,9 +218,36 @@ const RoutesCollectionTab: React.FC<RoutesCollectionTabProps> = ({
                   className="bg-[#fafafa] border-b border-[#eaeaea] px-3 py-2 relative cursor-pointer"
                 >
                   <RouteSilhouette waypoints={route.route} accentColor={accent} />
-                  <Badge variant="outline" className="absolute top-2 right-2">
-                    {shapeLabel(route.shapeType)}
+
+                  {/* Top-Left Origin Badge: GitHub Logo + "GitHub" or Local File */}
+                  {route.sourceOrigin === 'github' ? (
+                    <div
+                      className="absolute top-2 left-2 flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/95 border border-[#eaeaea] text-[10px] font-medium text-[#171717] shadow-xs"
+                      title={route.sourceRepo ? `${route.sourceRepo}/${route.sourcePath || ''}` : 'GitHub'}
+                    >
+                      <GitHubIcon className="w-3 h-3 text-[#171717]" />
+                      <span>{labels.githubOriginLabel || 'GitHub'}</span>
+                    </div>
+                  ) : route.sourceOrigin === 'local_file' ? (
+                    <div
+                      className="absolute top-2 left-2 flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/95 border border-[#eaeaea] text-[10px] font-medium text-[#666666] shadow-xs"
+                      title={route.gpxFileName || 'Plik .gpx'}
+                    >
+                      <FileCode className="w-3 h-3 text-[#888888]" />
+                      <span className="truncate max-w-[110px]">
+                        {route.gpxFileName || labels.localFileOriginLabel || 'Plik .gpx'}
+                      </span>
+                    </div>
+                  ) : null}
+
+                  {/* Top-Right Shape / Type Badge */}
+                  <Badge
+                    variant={isImported ? 'imported' : 'outline'}
+                    className="absolute top-2 right-2"
+                  >
+                    {isImported ? (labels.shapeImported || 'Wczytana') : shapeLabel(route.shapeType)}
                   </Badge>
+
                   <Button
                     variant="outline"
                     size="xs"

@@ -15,7 +15,8 @@ export interface SimulationConfig {
 
 export type DrawingTool = 'cursor' | 'freehand' | 'road' | 'polyline' | 'ellipse' | 'eraser';
 export type RoadProfile = 'car' | 'bike' | 'foot';
-export type RouteShapeType = 'freehand' | 'polyline' | 'ellipse' | 'road' | 'mixed';
+export type RouteShapeType = 'freehand' | 'polyline' | 'ellipse' | 'road' | 'mixed' | 'imported';
+export type RouteSourceOrigin = 'drawn' | 'local_file' | 'github';
 
 export type DrawingSegment =
   | {
@@ -63,6 +64,10 @@ export interface SavedRoute {
   createdAt: string;
   segments?: DrawingSegment[];
   densityLevel?: number;
+  sourceOrigin?: RouteSourceOrigin;
+  sourceRepo?: string;
+  sourcePath?: string;
+  gpxFileName?: string;
 }
 
 export interface TrackerInstance {

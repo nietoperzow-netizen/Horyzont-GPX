@@ -41,6 +41,8 @@ import ServerConfigTab from './components/ServerConfigTab';
 import LogsTab from './components/LogsTab';
 import { MapHudOverlay, DrawingTargetBanner } from './components/MapHudOverlay';
 import { WelcomeModal, SaveRouteModal, ShareModal, TourOverlay } from './components/AppModals';
+import GitHubImportModal, { ImportedGithubRoutePayload } from './components/GitHubImportModal';
+import { DEFAULT_GITHUB_REPO_URL } from './services/githubGpxService';
 import { Button, Card, CardDescription, CardTitle, FieldLabel, HintTooltip, Input, SegmentedTabs, UI_TOKENS, cn } from './components/ui';
 
 // Types for Tutorial
@@ -281,6 +283,12 @@ const App: React.FC = () => {
 
   // Diagnostic Mode State
   const [testModeActive, setTestModeActive] = useState(false);
+
+  // GitHub Routes Import Modal State
+  const [showGithubModal, setShowGithubModal] = useState(false);
+  const [githubRepoUrl, setGithubRepoUrl] = useState<string>(() => {
+    return localStorage.getItem('traccar_sim_github_repo') || DEFAULT_GITHUB_REPO_URL;
+  });
   
   // Tour State
   const [tourStep, setTourStep] = useState<number>(-1);
@@ -317,6 +325,10 @@ const App: React.FC = () => {
       console.warn('Failed to persist saved routes to localStorage:', e);
     }
   }, [savedRoutes]);
+
+  useEffect(() => {
+    localStorage.setItem('traccar_sim_github_repo', githubRepoUrl);
+  }, [githubRepoUrl]);
 
   useEffect(() => {
     const serializable = trackers.map(tr => ({
@@ -521,12 +533,13 @@ const App: React.FC = () => {
 
   // Export & Import Settings Handlers
   const handleExportSettings = () => {
-    const payload: ExportedSettings = {
+    const payload: ExportedSettings & { githubRepoUrl?: string } = {
       version: 2,
       exportedAt: new Date().toISOString(),
       config,
       globalPrefix,
       globalSuffix,
+      githubRepoUrl,
       trackers: trackers.map(tr => ({
         id: tr.id,
         name: tr.name,
@@ -566,7 +579,7 @@ const App: React.FC = () => {
     reader.onload = (e) => {
       try {
         const content = e.target?.result as string;
-        const parsed = JSON.parse(content) as Partial<ExportedSettings>;
+        const parsed = JSON.parse(content) as Partial<ExportedSettings> & { githubRepoUrl?: string };
 
         if (!parsed || (typeof parsed !== 'object') || (!parsed.config && !Array.isArray(parsed.trackers) && !Array.isArray(parsed.savedRoutes))) {
           addLog('Nieprawidłowy format pliku ustawień (.json).', 'error');
@@ -590,6 +603,9 @@ const App: React.FC = () => {
         }
         if (typeof parsed.globalSuffix === 'string') {
           setGlobalSuffix(parsed.globalSuffix);
+        }
+        if (typeof parsed.githubRepoUrl === 'string') {
+          setGithubRepoUrl(parsed.githubRepoUrl);
         }
 
         if (Array.isArray(parsed.savedRoutes)) {
@@ -811,27 +827,178 @@ const App: React.FC = () => {
             clearTimeout(simulationTimersRef.current[uid]);
             delete simulationTimersRef.current[uid];
           }
+
+          const baseRouteName = file.name.replace(/\.gpx$/i, '').replace(/[_-]+/g, ' ').trim() || 'Wczytana trasa';
+          const distanceKm = calculateRouteDistanceKm(waypoints);
+
+          // Find if already exists in savedRoutes, otherwise create and persist
+          let matchedRoute = savedRoutes.find(
+            r => r.gpxFileName === file.name || r.name.toLowerCase() === baseRouteName.toLowerCase()
+          );
+
+          if (!matchedRoute) {
+            matchedRoute = {
+              id: `route_${Math.random().toString(36).slice(2, 9)}_${Date.now().toString(36)}`,
+              name: baseRouteName,
+              route: waypoints,
+              shapeType: 'imported',
+              distanceKm,
+              createdAt: new Date().toISOString(),
+              sourceOrigin: 'local_file',
+              gpxFileName: file.name
+            };
+            setSavedRoutes(prev => [matchedRoute!, ...prev]);
+          }
+
           setTrackers(prev => prev.map(t => t.uid === uid ? {
             ...t,
             route: waypoints,
             presetId: undefined,
-            savedRouteId: undefined,
+            savedRouteId: matchedRoute?.id,
             gpxFileName: file.name,
             currentIndex: 0,
             isRunning: false,
             isWaitingToLoop: false
           } : t));
-          addLog(`Tracker ${target?.id || uid} loaded ${waypoints.length} points from ${file.name}.`, 'success');
+
+          addLog(
+            lang === 'pl'
+              ? `Tracker ${target?.name || target?.id || uid} wczytał trasę "${baseRouteName}" (${waypoints.length} pkt). Zapisano również w kolekcji.`
+              : `Tracker ${target?.name || target?.id || uid} loaded "${baseRouteName}" (${waypoints.length} pts). Also added to collection.`,
+            'success'
+          );
         } else {
-          addLog(`No valid waypoints in GPX for tracker ${target?.id || uid}`, 'error');
+          addLog(
+            lang === 'pl'
+              ? `Brak prawidłowych punktów GPX w pliku ${file.name}`
+              : `No valid waypoints in GPX for tracker ${target?.id || uid}`,
+            'error'
+          );
         }
       } catch (err) {
-        addLog(`Failed to parse GPX for tracker ${target?.id || uid}`, 'error');
+        addLog(
+          lang === 'pl'
+            ? `Błąd podczas parsowania pliku GPX dla ${target?.id || uid}`
+            : `Failed to parse GPX for tracker ${target?.id || uid}`,
+          'error'
+        );
       } finally {
         inputEl.value = '';
       }
     };
     reader.readAsText(file);
+  };
+
+  const handleUploadCollectionGpxFile = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    const inputEl = event.target;
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const content = e.target?.result as string;
+      try {
+        const waypoints = parseGpx(content);
+        if (waypoints.length >= 2) {
+          const routeName = file.name.replace(/\.gpx$/i, '').replace(/[_-]+/g, ' ').trim() || 'Wczytana trasa';
+          const distanceKm = calculateRouteDistanceKm(waypoints);
+
+          const newRoute: SavedRoute = {
+            id: `route_${Math.random().toString(36).slice(2, 9)}_${Date.now().toString(36)}`,
+            name: routeName,
+            route: waypoints,
+            shapeType: 'imported',
+            distanceKm,
+            createdAt: new Date().toISOString(),
+            sourceOrigin: 'local_file',
+            gpxFileName: file.name
+          };
+
+          setSavedRoutes(prev => [newRoute, ...prev]);
+          addLog(
+            lang === 'pl'
+              ? `Dodano trasę "${routeName}" (${waypoints.length} pkt, ${distanceKm.toFixed(2)} km) z pliku ${file.name} do kolekcji.`
+              : `Added route "${routeName}" (${waypoints.length} pts, ${distanceKm.toFixed(2)} km) from ${file.name} to collection.`,
+            'success'
+          );
+        } else {
+          addLog(
+            lang === 'pl'
+              ? `Plik ${file.name} zawiera mniej niż 2 punkty GPX.`
+              : `File ${file.name} contains fewer than 2 GPX waypoints.`,
+            'error'
+          );
+        }
+      } catch (err) {
+        addLog(
+          lang === 'pl'
+            ? `Błąd podczas odczytu pliku GPX: ${(err as any)?.message || 'nieznany błąd'}`
+            : `Error parsing GPX file: ${(err as any)?.message || 'unknown error'}`,
+          'error'
+        );
+      } finally {
+        inputEl.value = '';
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const handleImportGithubRoutes = (imported: ImportedGithubRoutePayload[]) => {
+    if (imported.length === 0) return;
+
+    setSavedRoutes(prev => {
+      const existingKeys = new Set(
+        prev.map(r => (r.sourceRepo && r.sourcePath ? `${r.sourceRepo}:${r.sourcePath}` : r.name.toLowerCase()))
+      );
+
+      const newRoutes: SavedRoute[] = [];
+      const updatedPrev = prev.map(r => {
+        const match = imported.find(
+          item => `${item.sourceRepo}:${item.sourcePath}` === `${r.sourceRepo}:${r.sourcePath}`
+        );
+        if (match) {
+          return {
+            ...r,
+            route: match.route,
+            distanceKm: match.distanceKm,
+            shapeType: 'imported' as const,
+            sourceOrigin: 'github' as const,
+            sourceRepo: match.sourceRepo,
+            sourcePath: match.sourcePath,
+            gpxFileName: match.gpxFileName
+          };
+        }
+        return r;
+      });
+
+      imported.forEach(item => {
+        const key = `${item.sourceRepo}:${item.sourcePath}`;
+        if (!existingKeys.has(key)) {
+          newRoutes.push({
+            id: `route_${Math.random().toString(36).slice(2, 9)}_${Date.now().toString(36)}`,
+            name: item.name,
+            route: item.route,
+            shapeType: 'imported',
+            distanceKm: item.distanceKm,
+            createdAt: new Date().toISOString(),
+            sourceOrigin: 'github',
+            sourceRepo: item.sourceRepo,
+            sourcePath: item.sourcePath,
+            gpxFileName: item.gpxFileName
+          });
+        }
+      });
+
+      return [...newRoutes, ...updatedPrev];
+    });
+
+    setActiveTab('routes');
+    addLog(
+      lang === 'pl'
+        ? `Zaimportowano ${imported.length} tras z GitHub (${imported[0]?.sourceRepo || 'repozytorium'}).`
+        : `Imported ${imported.length} routes from GitHub (${imported[0]?.sourceRepo || 'repository'}).`,
+      'success'
+    );
   };
 
   // Drawing Mode & Routes Collection Handlers
@@ -1363,6 +1530,39 @@ const App: React.FC = () => {
         }}
       />
 
+      {/* GITHUB ROUTES IMPORT MODAL */}
+      <GitHubImportModal
+        isOpen={showGithubModal}
+        onClose={() => setShowGithubModal(false)}
+        savedRoutes={savedRoutes}
+        defaultRepoUrl={githubRepoUrl}
+        onSaveRepoUrl={(url) => setGithubRepoUrl(url)}
+        onImportRoutes={handleImportGithubRoutes}
+        lang={lang}
+        labels={{
+          githubModalTitle: t('githubModalTitle'),
+          githubModalSubtitle: t('githubModalSubtitle'),
+          labelGithubRepoUrl: t('labelGithubRepoUrl'),
+          placeholderGithubRepoUrl: t('placeholderGithubRepoUrl'),
+          btnFetchTree: t('btnFetchTree'),
+          btnRefreshTree: t('btnRefreshTree'),
+          githubTreeSearchPlaceholder: t('githubTreeSearchPlaceholder'),
+          githubSelectAll: t('githubSelectAll'),
+          githubSelectNew: t('githubSelectNew'),
+          githubDeselectAll: t('githubDeselectAll'),
+          githubSelectedCount: t('githubSelectedCount'),
+          githubBtnImportSelected: t('githubBtnImportSelected'),
+          githubImportProgress: t('githubImportProgress'),
+          githubInCollection: t('githubInCollection'),
+          githubPreviewTitle: t('githubPreviewTitle'),
+          githubPreviewEmpty: t('githubPreviewEmpty'),
+          githubPreviewLoading: t('githubPreviewLoading'),
+          githubErrorRateLimit: t('githubErrorRateLimit'),
+          githubErrorEmpty: t('githubErrorEmpty'),
+          btnCancel: t('btnCancel')
+        }}
+      />
+
       {/* SHARE MODAL */}
       <ShareModal
         open={showShareModal}
@@ -1591,7 +1791,6 @@ const App: React.FC = () => {
                       onRemove={() => removeTracker(tracker.uid)}
                       onUpdateField={(field, value) => updateTrackerField(tracker.uid, field, value)}
                       onSelectRoute={(value) => handleTrackerRouteSelect(tracker.uid, value)}
-                      onUploadFile={(e) => handleTrackerFileUpload(tracker.uid, e)}
                       labels={{
                         statusTransmittingLower: t('statusTransmittingLower'),
                         statusReady: t('statusReady'),
@@ -1608,8 +1807,6 @@ const App: React.FC = () => {
                         labelPresetGpx: t('labelPresetGpx'),
                         selectPlaceholder: t('selectPlaceholder'),
                         savedRoutesGroupLabel: t('savedRoutesGroupLabel'),
-                        labelCustomGpx: t('labelCustomGpx'),
-                        btnChooseFile: t('btnChooseFile'),
                         tooltipTrackerSpeed: t('tooltipTrackerSpeed'),
                         labelTrackerSpeed: t('labelTrackerSpeed')
                       }}
@@ -1663,10 +1860,14 @@ const App: React.FC = () => {
               onCreateTrackerWithRoute={createTrackerWithSavedRoute}
               onDownloadRouteGpx={handleDownloadSavedRouteGpx}
               onDeleteRoute={handleDeleteSavedRoute}
+              onOpenGithubImport={() => setShowGithubModal(true)}
+              onUploadGpxFile={handleUploadCollectionGpxFile}
               labels={{
                 routesTabTitle: t('routesTabTitle'),
                 routesTabSubtitle: t('routesTabSubtitle'),
                 btnDrawNewRoute: t('btnDrawNewRoute'),
+                btnImportGithub: t('btnImportGithub'),
+                btnImportGpxFile: t('btnImportGpxFile'),
                 routesEmptyTitle: t('routesEmptyTitle'),
                 routesEmptyDesc: t('routesEmptyDesc'),
                 ctxAssignToTracker: t('ctxAssignToTracker'),
@@ -1679,7 +1880,10 @@ const App: React.FC = () => {
                 shapePolyline: t('shapePolyline'),
                 shapeEllipse: t('shapeEllipse'),
                 shapeRoad: t('shapeRoad'),
-                shapeMixed: t('shapeMixed')
+                shapeMixed: t('shapeMixed'),
+                shapeImported: t('shapeImported'),
+                githubOriginLabel: t('githubOriginLabel'),
+                localFileOriginLabel: t('localFileOriginLabel')
               }}
             />
           )}

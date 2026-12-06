@@ -1,7 +1,7 @@
 import React from 'react';
 import { cn } from './tokens';
 
-export type BadgeVariant = 'neutral' | 'accent' | 'outline' | 'danger' | 'success';
+export type BadgeVariant = 'neutral' | 'accent' | 'outline' | 'danger' | 'success' | 'imported';
 
 export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
   variant?: BadgeVariant;
@@ -13,7 +13,8 @@ const BADGE_VARIANTS: Record<BadgeVariant, string> = {
   accent: 'bg-[#eff6ff] border border-[#dbeafe] text-[#0070f3]',
   outline: 'bg-white/90 border border-[#eaeaea] text-[#666666]',
   danger: 'bg-red-50 border border-red-200 text-red-600',
-  success: 'bg-emerald-50 border border-emerald-200 text-emerald-700'
+  success: 'bg-emerald-50 border border-emerald-200 text-emerald-700',
+  imported: 'bg-[#f4efe8] border border-[#ddd3c5] text-[#5c4f42]'
 };
 
 export const Badge: React.FC<BadgeProps> = ({

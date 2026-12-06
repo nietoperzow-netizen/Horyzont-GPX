@@ -1,6 +1,5 @@
 import React from 'react';
-import { ChevronDown, ChevronUp, Pause, Pencil, Play, Trash2, Upload } from 'lucide-react';
-import { PRESET_ROUTES } from '../constants';
+import { ChevronDown, ChevronUp, Pause, Pencil, Play, Trash2 } from 'lucide-react';
 import { Language } from '../translations';
 import { SavedRoute, TrackerInstance } from '../types';
 import { Button, Card, FieldLabel, Input, Select, StatusDot, cn } from './ui';
@@ -20,7 +19,6 @@ interface TrackerCardProps {
   onRemove: () => void;
   onUpdateField: <K extends keyof TrackerInstance>(field: K, value: TrackerInstance[K]) => void;
   onSelectRoute: (value: string) => void;
-  onUploadFile: (e: React.ChangeEvent<HTMLInputElement>) => void;
   labels: {
     statusTransmittingLower: string;
     statusReady: string;
@@ -37,8 +35,6 @@ interface TrackerCardProps {
     labelPresetGpx: string;
     selectPlaceholder: string;
     savedRoutesGroupLabel: string;
-    labelCustomGpx: string;
-    btnChooseFile: string;
     tooltipTrackerSpeed: string;
     labelTrackerSpeed: string;
   };
@@ -50,7 +46,7 @@ const TrackerCard: React.FC<TrackerCardProps> = ({
   tracker,
   index,
   isSelected,
-  isDrawingTarget,
+  isDrawingTarget: _isDrawingTarget,
   savedRoutes,
   lang,
   onSelect,
@@ -61,7 +57,6 @@ const TrackerCard: React.FC<TrackerCardProps> = ({
   onRemove,
   onUpdateField,
   onSelectRoute,
-  onUploadFile,
   labels
 }) => {
   const cardId = index === 0 ? 'tour-first-tracker' : undefined;
@@ -138,47 +133,38 @@ const TrackerCard: React.FC<TrackerCardProps> = ({
       onClick={onSelect}
       className="p-3.5 space-y-3 relative"
     >
-      {/* Top Row: Color dot, Name, ID, Draw, Collapse, Delete */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 flex-1 min-w-0">
+      {/* Top Row: Color dot, Name, ID (50%), Collapse, Delete */}
+      <div className="grid grid-cols-12 gap-2 items-center">
+        <div className="col-span-4 flex items-center gap-2 min-w-0">
           <StatusDot color={tracker.color} ring />
           <Input
             type="text"
             variant="subtle"
+            inputSize="sm"
             value={tracker.name}
             onChange={(e) => onUpdateField('name', e.target.value)}
             onClick={(e) => e.stopPropagation()}
-            className="px-2 py-1 font-medium w-28"
+            className="px-2 py-1.5 font-medium flex-1 min-w-0"
             placeholder={labels.placeholderTrackerName}
           />
-          <div className="flex items-center gap-1.5 flex-1 min-w-0">
-            <span className="text-[11px] text-[#888888] font-mono shrink-0">ID</span>
-            <Input
-              type="text"
-              variant="subtle"
-              mono
-              value={tracker.id}
-              onChange={(e) => onUpdateField('id', e.target.value)}
-              onClick={(e) => e.stopPropagation()}
-              className="px-2 py-1"
-              placeholder={labels.placeholderDeviceId}
-            />
-          </div>
         </div>
 
-        <div className="flex items-center gap-0.5 shrink-0">
-          <Button
-            variant={isDrawingTarget ? 'primary' : 'secondary'}
-            size="xs"
-            onClick={(e) => {
-              e.stopPropagation();
-              onStartDrawing();
-            }}
-            title={labels.btnDrawRoute}
-          >
-            <Pencil className="w-3 h-3" />
-            <span className="hidden sm:inline">{labels.btnDrawRoute}</span>
-          </Button>
+        <div className="col-span-6 flex items-center gap-1.5 min-w-0">
+          <span className="text-[11px] text-[#888888] font-mono shrink-0">ID</span>
+          <Input
+            type="text"
+            variant="subtle"
+            mono
+            inputSize="sm"
+            value={tracker.id}
+            onChange={(e) => onUpdateField('id', e.target.value)}
+            onClick={(e) => e.stopPropagation()}
+            className="px-2.5 py-1.5 w-full min-w-0"
+            placeholder={labels.placeholderDeviceId}
+          />
+        </div>
+
+        <div className="col-span-2 flex items-center justify-end gap-0.5 shrink-0">
           <Button
             variant="ghost"
             size="iconSm"
@@ -206,9 +192,9 @@ const TrackerCard: React.FC<TrackerCardProps> = ({
         </div>
       </div>
 
-      {/* Route Selection & Speed per tracker */}
+      {/* Route Selection (8 cols) & Speed (4 cols) */}
       <div className="grid grid-cols-12 gap-2">
-        <div className="col-span-5">
+        <div className="col-span-8">
           <div className="flex items-center justify-between gap-1 mb-1">
             <FieldLabel className="mb-0">{labels.labelPresetGpx}</FieldLabel>
             {tracker.savedRouteId && onEditSavedRoute && (
@@ -227,12 +213,23 @@ const TrackerCard: React.FC<TrackerCardProps> = ({
             )}
           </div>
           <Select
-            onChange={(e) => onSelectRoute(e.target.value)}
+            selectSize="sm"
+            onChange={(e) => {
+              const val = e.target.value;
+              if (val === 'action:draw') {
+                onStartDrawing();
+              } else {
+                onSelectRoute(val);
+              }
+            }}
             onClick={(e) => e.stopPropagation()}
-            value={tracker.savedRouteId ? `saved:${tracker.savedRouteId}` : (tracker.presetId || '')}
+            value={tracker.savedRouteId ? `saved:${tracker.savedRouteId}` : ''}
           >
             <option value="" disabled>
               {labels.selectPlaceholder}
+            </option>
+            <option value="action:draw" className="font-semibold text-[#0070f3]">
+              ✏️ {labels.btnDrawRoute}
             </option>
             {savedRoutes.length > 0 && (
               <optgroup label={labels.savedRoutesGroupLabel}>
@@ -243,45 +240,22 @@ const TrackerCard: React.FC<TrackerCardProps> = ({
                 ))}
               </optgroup>
             )}
-            {PRESET_ROUTES.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name[lang]}
-              </option>
-            ))}
           </Select>
         </div>
 
         <div className="col-span-4">
-          <FieldLabel className="truncate">
-            {tracker.gpxFileName ? tracker.gpxFileName : labels.labelCustomGpx}
-          </FieldLabel>
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="relative overflow-hidden bg-white border border-[#eaeaea] hover:border-[#171717] hover:bg-[#fafafa] rounded-md px-2 py-1.5 text-center cursor-pointer transition-colors"
-          >
-            <input
-              type="file"
-              accept=".gpx"
-              onChange={onUploadFile}
-              className="absolute inset-0 opacity-0 cursor-pointer"
-            />
-            <span className="text-xs font-medium text-[#171717] flex items-center justify-center gap-1 whitespace-nowrap">
-              <Upload className="w-3 h-3 text-[#666666] shrink-0" />
-              <span className="truncate">{labels.btnChooseFile}</span>
-            </span>
+          <div className="flex items-center justify-between gap-1 mb-1">
+            <FieldLabel className="mb-0 truncate" title={labels.tooltipTrackerSpeed}>
+              {labels.labelTrackerSpeed}
+            </FieldLabel>
           </div>
-        </div>
-
-        <div className="col-span-3">
-          <FieldLabel className="truncate" title={labels.tooltipTrackerSpeed}>
-            {labels.labelTrackerSpeed}
-          </FieldLabel>
           <Select
             mono
+            selectSize="sm"
             value={tracker.speedMultiplier}
             onChange={(e) => onUpdateField('speedMultiplier', Number(e.target.value))}
             onClick={(e) => e.stopPropagation()}
-            className="px-1.5"
+            className="px-2 py-1.5"
           >
             {SPEED_MULTIPLIERS.map((mult) => (
               <option key={mult} value={mult}>
