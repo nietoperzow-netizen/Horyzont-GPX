@@ -1,16 +1,18 @@
 import { Waypoint } from "../types";
 
 export const testConnection = async (serverUrl: string): Promise<boolean> => {
-  const cleanUrl = serverUrl.replace(/\/$/, '');
   try {
-    await fetch(cleanUrl, {
-      method: 'GET',
-      mode: 'no-cors'
-    });
+    await sendLocationUpdate(
+      serverUrl,
+      'connection_probe',
+      { lat: 52.2297, lon: 21.0122, ele: 100 },
+      0,
+      0,
+      100
+    );
     return true;
-  } catch (error) {
-    // Return true for simulation convenience if CORS blocks ping
-    return true;
+  } catch {
+    return false;
   }
 };
 
@@ -22,35 +24,33 @@ export const sendLocationUpdate = async (
   bearing: number = 0,
   battery: number = 100
 ): Promise<boolean> => {
-  const cleanUrl = serverUrl.replace(/\/$/, '');
-  
+  const cleanUrl = serverUrl.trim().replace(/\/+$/, '');
   const timestamp = Math.floor(Date.now() / 1000);
-  
-  const params = new URLSearchParams({
-    id: deviceId,
-    lat: point.lat.toString(),
-    lon: point.lon.toString(),
-    timestamp: timestamp.toString(),
-    speed: speed.toString(),
-    bearing: bearing.toString(),
-    altitude: (point.ele || 0).toString(),
-    batt: battery.toString(),
+
+  const response = await fetch('/api/traccar/send', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      serverUrl: cleanUrl,
+      deviceId,
+      lat: point.lat,
+      lon: point.lon,
+      timestamp,
+      speed,
+      bearing,
+      altitude: point.ele || 0,
+      batt: battery
+    })
   });
 
-  const fullUrl = `${cleanUrl}/?${params.toString()}`;
-
-  try {
-    await fetch(fullUrl, {
-      method: 'GET',
-      mode: 'no-cors', 
-    });
-    return true;
-  } catch (error: any) {
-    // Gracefully handle browser CORS / Mixed Content restrictions on external HTTP endpoints
-    // so the simulator runs smoothly without uncaught fetch exceptions.
-    console.warn("Traccar transmission simulated (Network/CORS policy handled):", error?.message || "Blocked");
-    return true;
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || !payload?.ok) {
+    throw new Error(payload?.error || `HTTP ${response.status}`);
   }
+
+  return true;
 };
 
 export const calculateBearing = (startLat: number, startLon: number, destLat: number, destLon: number): number => {

@@ -18,7 +18,7 @@ import {
   Crosshair
 } from 'lucide-react';
 import { Waypoint, SimulationConfig, LogEntry, TrackerInstance, ExportedSettings, DrawingTool, DrawingSegment, RoadProfile, SavedRoute } from './types';
-import { DEFAULT_CONFIG, DIAGNOSTIC_POINTS, PRESET_ROUTES } from './constants';
+import { DEFAULT_CONFIG, DIAGNOSTIC_POINTS } from './constants';
 import { sendLocationUpdate, calculateBearing } from './services/traccarService';
 import {
   calculateRouteDistanceKm,
@@ -83,21 +83,6 @@ const TRACKER_COLORS = [
   '#6366f1'  // indigo
 ];
 
-// Helper to generate 1km ellipse around center
-const generateEllipseRoute = (centerLat: number, centerLon: number, radiusKmLat: number, radiusKmLon: number, pointsCount = 40): Waypoint[] => {
-  const waypoints: Waypoint[] = [];
-  const dLat = radiusKmLat / 111.0;
-  const dLon = radiusKmLon / (111.0 * Math.cos(centerLat * Math.PI / 180));
-
-  for (let i = 0; i <= pointsCount; i++) {
-    const angle = (i / pointsCount) * 2 * Math.PI;
-    const lat = centerLat + dLat * Math.sin(angle);
-    const lon = centerLon + (dLon * 1.3) * Math.cos(angle);
-    waypoints.push({ lat, lon, ele: 75 });
-  }
-  return waypoints;
-};
-
 const App: React.FC = () => {
   // State: Language
   const [lang, setLang] = useState<Language>(() => {
@@ -115,10 +100,15 @@ const App: React.FC = () => {
     const saved = localStorage.getItem('traccar_sim_config');
     const savedConfig = saved ? JSON.parse(saved) : {};
     const initialConfig = { ...DEFAULT_CONFIG, ...savedConfig };
+    if (!initialConfig.serverUrl || initialConfig.serverUrl === 'http://demo.traccar.org:5055') {
+      initialConfig.serverUrl = DEFAULT_CONFIG.serverUrl;
+    }
     if (urlServer) initialConfig.serverUrl = urlServer;
     if (urlId) initialConfig.deviceId = urlId;
     return initialConfig;
   });
+  const configRef = useRef(config);
+  configRef.current = config;
 
   // State: Global Prefix & Suffix for Tracker IDs
   const [globalPrefix, setGlobalPrefix] = useState<string>(() => {
@@ -130,26 +120,18 @@ const App: React.FC = () => {
 
   // State: Fleet of Trackers (up to 10)
   const [trackers, setTrackers] = useState<TrackerInstance[]>(() => {
-    const getPresetRoute = (id: string) => {
-      const p = PRESET_ROUTES.find(r => r.id === id) || PRESET_ROUTES[0];
-      return p ? parseGpx(p.gpx) : [];
-    };
-
     try {
       const savedTrackers = localStorage.getItem('traccar_sim_trackers');
       if (savedTrackers) {
         const parsed = JSON.parse(savedTrackers);
         if (Array.isArray(parsed) && parsed.length > 0) {
           return parsed.slice(0, 10).map((item: any, idx: number) => {
-            const restoredRoute = Array.isArray(item.route) && item.route.length > 0
-              ? item.route
-              : (item.presetId ? getPresetRoute(item.presetId) : getPresetRoute('zielnowo_orig'));
+            const restoredRoute = Array.isArray(item.route) ? item.route : [];
             return {
               uid: typeof item.uid === 'string' && item.uid ? item.uid : createTrackerUid(),
               id: typeof item.id === 'string' && item.id.trim() ? item.id : `device_0${idx + 1}`,
               name: typeof item.name === 'string' ? item.name : `Tracker ${idx + 1}`,
               route: restoredRoute,
-              presetId: item.presetId,
               savedRouteId: item.savedRouteId,
               gpxFileName: item.gpxFileName,
               currentIndex: 0,
@@ -168,18 +150,12 @@ const App: React.FC = () => {
       console.warn('Failed to restore trackers from localStorage:', e);
     }
 
-    // Center of Zielnowo area from GPX
-    const centerLat = 54.610;
-    const centerLon = 18.030;
-    const ellipseRoute = generateEllipseRoute(centerLat, centerLon, 1.0, 1.0, 180);
-
     return [
       {
         uid: createTrackerUid(),
         id: 'device_01',
-        name: 'Tracker Alpha',
-        route: getPresetRoute('zielnowo_orig'),
-        presetId: 'zielnowo_orig',
+        name: 'Tracker 1',
+        route: [],
         currentIndex: 0,
         isRunning: false,
         isWaitingToLoop: false,
@@ -187,48 +163,6 @@ const App: React.FC = () => {
         color: TRACKER_COLORS[0],
         speedMultiplier: 1,
         battery: 100
-      },
-      {
-        uid: createTrackerUid(),
-        id: 'device_02',
-        name: 'Tracker Beta',
-        route: getPresetRoute('zielnowo_walk_1'),
-        presetId: 'zielnowo_walk_1',
-        currentIndex: 0,
-        isRunning: false,
-        isWaitingToLoop: false,
-        lastSentTime: null,
-        color: TRACKER_COLORS[1],
-        speedMultiplier: 1,
-        battery: 95
-      },
-      {
-        uid: createTrackerUid(),
-        id: 'device_03',
-        name: 'Tracker Gamma',
-        route: getPresetRoute('zielnowo_walk_2'),
-        presetId: 'zielnowo_walk_2',
-        currentIndex: 0,
-        isRunning: false,
-        isWaitingToLoop: false,
-        lastSentTime: null,
-        color: TRACKER_COLORS[2],
-        speedMultiplier: 1.5,
-        battery: 90
-      },
-      {
-        uid: createTrackerUid(),
-        id: 'device_ellipse',
-        name: 'Tracker Elipsa (1km)',
-        route: ellipseRoute,
-        presetId: 'zielnowo_ellipse_classic',
-        currentIndex: 0,
-        isRunning: false,
-        isWaitingToLoop: false,
-        lastSentTime: null,
-        color: '#ec4899',
-        speedMultiplier: 0.7,
-        battery: 98
       }
     ];
   });
@@ -337,7 +271,6 @@ const App: React.FC = () => {
       color: tr.color,
       speedMultiplier: tr.speedMultiplier,
       battery: tr.battery,
-      presetId: tr.presetId,
       savedRouteId: tr.savedRouteId,
       gpxFileName: tr.gpxFileName,
       route: tr.route,
@@ -429,17 +362,17 @@ const App: React.FC = () => {
       
       try {
         const success = await sendLocationUpdate(
-          config.serverUrl,
-          config.deviceId,
+          configRef.current.serverUrl,
+          configRef.current.deviceId,
           point,
           100, 0, 100
         );
 
         if (success) {
-          addLog(`[TEST] Sent ${point.time} successfully.`, 'success');
+          addLog(`[TEST] Sent ${point.time} → ${configRef.current.serverUrl}`, 'success');
         }
       } catch (err: any) {
-        addLog(`[TEST Error] ${err?.message || 'Network error'}. Note: HTTP servers may be blocked by browser HTTPS security.`, 'error');
+        addLog(`[TEST Error] ${err?.message || 'Network error'}`, 'error');
       }
 
       diagIndex = (diagIndex + 1) % DIAGNOSTIC_POINTS.length;
@@ -546,7 +479,6 @@ const App: React.FC = () => {
         color: tr.color,
         speedMultiplier: tr.speedMultiplier,
         battery: tr.battery,
-        presetId: tr.presetId,
         savedRouteId: tr.savedRouteId,
         gpxFileName: tr.gpxFileName,
         route: tr.route,
@@ -618,23 +550,13 @@ const App: React.FC = () => {
 
         if (Array.isArray(parsed.trackers) && parsed.trackers.length > 0) {
           const restored: TrackerInstance[] = parsed.trackers.slice(0, 10).map((item, idx) => {
-            let route: Waypoint[] = Array.isArray(item.route) ? item.route : [];
-            if (route.length === 0 && item.presetId) {
-              const preset = PRESET_ROUTES.find(p => p.id === item.presetId);
-              if (preset) {
-                route = parseGpx(preset.gpx);
-              }
-            }
-            if (route.length === 0 && PRESET_ROUTES[0]) {
-              route = parseGpx(PRESET_ROUTES[0].gpx);
-            }
+            const route: Waypoint[] = Array.isArray(item.route) ? item.route : [];
 
             return {
               uid: createTrackerUid(),
               id: typeof item.id === 'string' && item.id.trim() ? item.id : buildTrackerId(idx, parsed.globalPrefix || '', parsed.globalSuffix || ''),
               name: typeof item.name === 'string' ? item.name : `Tracker ${idx + 1}`,
               route,
-              presetId: item.presetId,
               savedRouteId: item.savedRouteId,
               gpxFileName: item.gpxFileName,
               currentIndex: 0,
@@ -671,8 +593,6 @@ const App: React.FC = () => {
     }
     const idx = trackers.length;
     const newId = buildTrackerId(idx, globalPrefix, globalSuffix);
-    const defaultPreset = PRESET_ROUTES[0];
-    const route = defaultPreset ? parseGpx(defaultPreset.gpx) : [];
     
     setTrackers(prev => [
       ...prev,
@@ -680,8 +600,7 @@ const App: React.FC = () => {
         uid: createTrackerUid(),
         id: newId,
         name: `Tracker ${idx + 1}`,
-        route,
-        presetId: defaultPreset?.id,
+        route: [],
         currentIndex: 0,
         isRunning: false,
         isWaitingToLoop: false,
@@ -719,34 +638,6 @@ const App: React.FC = () => {
     setTrackers(prev => prev.map(t => t.uid === uid ? { ...t, isCollapsed: !t.isCollapsed } : t));
   };
 
-  const assignPresetToTracker = (uid: string, presetId: string) => {
-    const preset = PRESET_ROUTES.find(p => p.id === presetId);
-    if (!preset) return;
-    const target = trackers.find(t => t.uid === uid);
-    if (simulationTimersRef.current[uid]) {
-      clearTimeout(simulationTimersRef.current[uid]);
-      delete simulationTimersRef.current[uid];
-    }
-    try {
-      const waypoints = parseGpx(preset.gpx);
-      if (waypoints.length > 0) {
-        setTrackers(prev => prev.map(t => t.uid === uid ? {
-          ...t,
-          route: waypoints,
-          presetId: preset.id,
-          savedRouteId: undefined,
-          gpxFileName: undefined,
-          currentIndex: 0,
-          isRunning: false,
-          isWaitingToLoop: false
-        } : t));
-        addLog(`Tracker ${target?.id || uid} assigned preset: ${preset.name[lang]} (${waypoints.length} pts)`, 'success');
-      }
-    } catch (err) {
-      addLog(`Failed to parse preset for tracker ${target?.id || uid}`, 'error');
-    }
-  };
-
   const assignSavedRouteToTracker = (routeId: string, trackerUid: string) => {
     const saved = savedRoutes.find(r => r.id === routeId);
     if (!saved) return;
@@ -759,7 +650,6 @@ const App: React.FC = () => {
     setTrackers(prev => prev.map(t => t.uid === trackerUid ? {
       ...t,
       route: saved.route,
-      presetId: undefined,
       savedRouteId: saved.id,
       gpxFileName: undefined,
       currentIndex: 0,
@@ -807,86 +697,7 @@ const App: React.FC = () => {
   const handleTrackerRouteSelect = (uid: string, value: string) => {
     if (value.startsWith('saved:')) {
       assignSavedRouteToTracker(value.slice(6), uid);
-    } else {
-      assignPresetToTracker(uid, value);
     }
-  };
-
-  const handleTrackerFileUpload = (uid: string, event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    const inputEl = event.target;
-    if (!file) return;
-    const target = trackers.find(t => t.uid === uid);
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const content = e.target?.result as string;
-      try {
-        const waypoints = parseGpx(content);
-        if (waypoints.length > 0) {
-          if (simulationTimersRef.current[uid]) {
-            clearTimeout(simulationTimersRef.current[uid]);
-            delete simulationTimersRef.current[uid];
-          }
-
-          const baseRouteName = file.name.replace(/\.gpx$/i, '').replace(/[_-]+/g, ' ').trim() || 'Wczytana trasa';
-          const distanceKm = calculateRouteDistanceKm(waypoints);
-
-          // Find if already exists in savedRoutes, otherwise create and persist
-          let matchedRoute = savedRoutes.find(
-            r => r.gpxFileName === file.name || r.name.toLowerCase() === baseRouteName.toLowerCase()
-          );
-
-          if (!matchedRoute) {
-            matchedRoute = {
-              id: `route_${Math.random().toString(36).slice(2, 9)}_${Date.now().toString(36)}`,
-              name: baseRouteName,
-              route: waypoints,
-              shapeType: 'imported',
-              distanceKm,
-              createdAt: new Date().toISOString(),
-              sourceOrigin: 'local_file',
-              gpxFileName: file.name
-            };
-            setSavedRoutes(prev => [matchedRoute!, ...prev]);
-          }
-
-          setTrackers(prev => prev.map(t => t.uid === uid ? {
-            ...t,
-            route: waypoints,
-            presetId: undefined,
-            savedRouteId: matchedRoute?.id,
-            gpxFileName: file.name,
-            currentIndex: 0,
-            isRunning: false,
-            isWaitingToLoop: false
-          } : t));
-
-          addLog(
-            lang === 'pl'
-              ? `Tracker ${target?.name || target?.id || uid} wczytał trasę "${baseRouteName}" (${waypoints.length} pkt). Zapisano również w kolekcji.`
-              : `Tracker ${target?.name || target?.id || uid} loaded "${baseRouteName}" (${waypoints.length} pts). Also added to collection.`,
-            'success'
-          );
-        } else {
-          addLog(
-            lang === 'pl'
-              ? `Brak prawidłowych punktów GPX w pliku ${file.name}`
-              : `No valid waypoints in GPX for tracker ${target?.id || uid}`,
-            'error'
-          );
-        }
-      } catch (err) {
-        addLog(
-          lang === 'pl'
-            ? `Błąd podczas parsowania pliku GPX dla ${target?.id || uid}`
-            : `Failed to parse GPX for tracker ${target?.id || uid}`,
-          'error'
-        );
-      } finally {
-        inputEl.value = '';
-      }
-    };
-    reader.readAsText(file);
   };
 
   const handleUploadCollectionGpxFile = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -1231,7 +1042,6 @@ const App: React.FC = () => {
               ? {
                   ...t,
                   route: updatedRoute.route,
-                  presetId: undefined,
                   gpxFileName: undefined,
                   currentIndex: 0,
                   isRunning: false,
@@ -1276,7 +1086,6 @@ const App: React.FC = () => {
       setTrackers(prev => prev.map(t => t.uid === targetUid ? {
         ...t,
         route: newSavedRoute.route,
-        presetId: undefined,
         savedRouteId: newSavedRoute.id,
         gpxFileName: undefined,
         currentIndex: 0,
@@ -1410,7 +1219,7 @@ const App: React.FC = () => {
           let success = false;
           try {
             success = await sendLocationUpdate(
-              config.serverUrl,
+              configRef.current.serverUrl,
               tracker.id,
               point,
               speedKmh,
@@ -1419,8 +1228,8 @@ const App: React.FC = () => {
             );
           } catch (err: any) {
             success = false;
-            if (tracker.currentIndex === 0) {
-              addLog(`[${tracker.id}] Connection Error: ${err?.message || 'Network blocked'}.`, 'error');
+            if (tracker.currentIndex % 5 === 0) {
+              addLog(`[${tracker.id}] Error (${configRef.current.serverUrl}): ${err?.message || 'Network error'}`, 'error');
             }
           }
 

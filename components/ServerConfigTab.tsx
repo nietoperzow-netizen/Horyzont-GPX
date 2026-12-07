@@ -55,8 +55,12 @@ const ServerConfigTab: React.FC<ServerConfigTabProps> = ({
             type="text"
             inputSize="md"
             mono
+            placeholder="http://srv47.mikr.us:40255"
             value={config.serverUrl}
             onChange={(e) => onChangeConfig((prev) => ({ ...prev, serverUrl: e.target.value }))}
+            onBlur={(e) =>
+              onChangeConfig((prev) => ({ ...prev, serverUrl: e.target.value.trim() }))
+            }
           />
         </div>
 

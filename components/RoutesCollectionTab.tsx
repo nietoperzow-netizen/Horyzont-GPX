@@ -109,7 +109,7 @@ const RoutesCollectionTab: React.FC<RoutesCollectionTabProps> = ({
   const handleCardContextMenu = (e: React.MouseEvent, routeId: string) => {
     e.preventDefault();
     e.stopPropagation();
-    const menuWidth = 240;
+    const menuWidth = 288;
     const menuHeight = Math.min(380, 140 + trackers.length * 40);
     const x = Math.min(e.clientX, window.innerWidth - menuWidth - 12);
     const y = Math.min(e.clientY, window.innerHeight - menuHeight - 12);
@@ -345,7 +345,7 @@ const RoutesCollectionTab: React.FC<RoutesCollectionTabProps> = ({
         y={contextMenu?.y ?? 0}
         title={labels.ctxAssignToTracker}
         onClose={() => setContextMenu(null)}
-        className="w-60"
+        className="w-72"
       >
         <ContextMenuItem
           onClick={() => {
@@ -372,9 +372,9 @@ const RoutesCollectionTab: React.FC<RoutesCollectionTabProps> = ({
             }
           }}
         >
-          <span className="flex items-center gap-2 min-w-0 text-[#0070f3]">
+          <span className="flex items-center gap-2 text-[#0070f3]">
             <Plus className="w-3.5 h-3.5 shrink-0" />
-            <span className="font-medium truncate">{labels.ctxCreateTrackerWithRoute}</span>
+            <span className="font-medium whitespace-nowrap">{labels.ctxCreateTrackerWithRoute}</span>
           </span>
           <span className="text-[10px] font-mono text-[#888888] shrink-0">
             {trackers.length}/10

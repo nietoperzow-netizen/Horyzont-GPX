@@ -37,12 +37,15 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
 
   if (!open) return null;
 
+  const hasWidthClass = Boolean(className && /(^|\s)w-/.test(className));
+
   return (
     <div
       style={{ top: y, left: x }}
       onClick={(e) => e.stopPropagation()}
       className={cn(
-        'fixed w-56 bg-white border border-[#eaeaea] rounded-lg py-1.5 text-xs',
+        'fixed bg-white border border-[#eaeaea] rounded-lg py-1.5 text-xs',
+        !hasWidthClass && 'w-56',
         UI_TOKENS.zIndex.contextMenu,
         UI_TOKENS.elevation.popover,
         className

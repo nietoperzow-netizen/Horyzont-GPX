@@ -75,7 +75,6 @@ export interface TrackerInstance {
   id: string; // Device ID for Traccar (OsmAnd protocol)
   name: string; // Display name
   route: Waypoint[];
-  presetId?: string;
   savedRouteId?: string;
   gpxFileName?: string;
   currentIndex: number;
@@ -97,7 +96,6 @@ export interface ExportedTrackerSettings {
   color: string;
   speedMultiplier: number;
   battery: number;
-  presetId?: string;
   savedRouteId?: string;
   gpxFileName?: string;
   route?: Waypoint[];
@@ -127,15 +125,6 @@ export interface LogEntry {
   timestamp: Date;
   message: string;
   type: 'info' | 'success' | 'error';
-}
-
-export interface PresetRoute {
-  id: string;
-  name: {
-    pl: string;
-    en: string;
-  };
-  gpx: string;
 }
 
 export enum AppMode {
