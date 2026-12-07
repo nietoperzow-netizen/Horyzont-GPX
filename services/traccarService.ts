@@ -1,8 +1,9 @@
-import { Waypoint } from "../types";
+import { OsmAndHttpMethod, Waypoint } from "../types";
 
 export interface TraccarSendResult {
   ok: boolean;
   status?: number;
+  method?: OsmAndHttpMethod;
   error?: string;
 }
 
@@ -17,7 +18,8 @@ export const normalizeTraccarServerUrl = (serverUrl: string): string => {
 
 export const testConnection = async (
   serverUrl: string,
-  deviceId: string = 'device_01'
+  deviceId: string = 'device_01',
+  method: OsmAndHttpMethod = 'GET'
 ): Promise<TraccarSendResult> => {
   const cleanUrl = normalizeTraccarServerUrl(serverUrl);
   const timestamp = Math.floor(Date.now() / 1000);
@@ -30,6 +32,7 @@ export const testConnection = async (
       },
       body: JSON.stringify({
         serverUrl: cleanUrl,
+        method,
         deviceId: deviceId.trim() || 'device_01',
         lat: 54.607866,
         lon: 18.032646,
@@ -43,16 +46,18 @@ export const testConnection = async (
 
     const payload = await response.json().catch(() => null);
     if (response.ok && payload?.ok) {
-      return { ok: true, status: payload.status ?? 200 };
+      return { ok: true, status: payload.status ?? 200, method };
     }
     return {
       ok: false,
       status: payload?.status ?? response.status,
+      method,
       error: payload?.error || `HTTP ${response.status}`
     };
   } catch (err: any) {
     return {
       ok: false,
+      method,
       error: err?.message || 'Błąd połączenia sieciowego'
     };
   }
@@ -64,7 +69,8 @@ export const sendLocationUpdate = async (
   point: Waypoint,
   speed: number = 0,
   bearing: number = 0,
-  battery: number = 100
+  battery: number = 100,
+  method: OsmAndHttpMethod = 'GET'
 ): Promise<boolean> => {
   const cleanUrl = normalizeTraccarServerUrl(serverUrl);
   const timestamp = Math.floor(Date.now() / 1000);
@@ -76,6 +82,7 @@ export const sendLocationUpdate = async (
     },
     body: JSON.stringify({
       serverUrl: cleanUrl,
+      method,
       deviceId,
       lat: point.lat,
       lon: point.lon,

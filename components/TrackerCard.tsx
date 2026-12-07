@@ -2,6 +2,8 @@ import React from 'react';
 import { ChevronDown, ChevronUp, Pause, Pencil, Play, Trash2 } from 'lucide-react';
 import { Language } from '../translations';
 import { SavedRoute, TrackerInstance } from '../types';
+import { inferBatteryTier } from '../services/batteryService';
+import TrackerBatteryControl from './TrackerBatteryControl';
 import { Button, Card, FieldLabel, Input, Select, StatusDot, cn } from './ui';
 
 interface TrackerCardProps {
@@ -13,6 +15,7 @@ interface TrackerCardProps {
   lang: Language;
   onSelect: () => void;
   onToggleRunning: () => void;
+  onCycleBatteryTier: () => void;
   onToggleCollapsed: () => void;
   onStartDrawing: () => void;
   onEditSavedRoute?: () => void;
@@ -37,6 +40,11 @@ interface TrackerCardProps {
     savedRoutesGroupLabel: string;
     tooltipTrackerSpeed: string;
     labelTrackerSpeed: string;
+    batteryTitlePrefix: string;
+    batteryTierHigh: string;
+    batteryTierMedium: string;
+    batteryTierLow: string;
+    batteryClickHint: string;
   };
 }
 
@@ -48,9 +56,10 @@ const TrackerCard: React.FC<TrackerCardProps> = ({
   isSelected,
   isDrawingTarget: _isDrawingTarget,
   savedRoutes,
-  lang,
+  lang: _lang,
   onSelect,
   onToggleRunning,
+  onCycleBatteryTier,
   onToggleCollapsed,
   onStartDrawing,
   onEditSavedRoute,
@@ -60,6 +69,14 @@ const TrackerCard: React.FC<TrackerCardProps> = ({
   labels
 }) => {
   const cardId = index === 0 ? 'tour-first-tracker' : undefined;
+  const batteryTier = tracker.batteryTier ?? inferBatteryTier(tracker.battery);
+  const batteryLabels = {
+    titlePrefix: labels.batteryTitlePrefix,
+    tierHigh: labels.batteryTierHigh,
+    tierMedium: labels.batteryTierMedium,
+    tierLow: labels.batteryTierLow,
+    clickHint: labels.batteryClickHint
+  };
 
   if (tracker.isCollapsed) {
     return (
@@ -94,6 +111,14 @@ const TrackerCard: React.FC<TrackerCardProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <TrackerBatteryControl
+            tier={batteryTier}
+            battery={tracker.battery}
+            onCycleTier={onCycleBatteryTier}
+            compact
+            labels={batteryLabels}
+          />
+
           <Button
             variant={tracker.isRunning ? 'warningSoft' : 'primary'}
             size="xs"
@@ -266,7 +291,7 @@ const TrackerCard: React.FC<TrackerCardProps> = ({
         </div>
       </div>
 
-      {/* Progress / Status / Individual Play */}
+      {/* Progress / Status / Battery & Play */}
       <div className="flex items-center justify-between pt-2.5 border-t border-[#f0f0f0] text-xs gap-2">
         <div className="flex items-center gap-1.5 text-[11px] min-w-0">
           <StatusDot size="sm" active={tracker.isRunning} />
@@ -282,25 +307,30 @@ const TrackerCard: React.FC<TrackerCardProps> = ({
           <span className="font-mono tabular-nums text-[#171717] whitespace-nowrap">
             {tracker.currentIndex} / {tracker.route.length} pkt
           </span>
-          <span className="text-[#d4d4d8]">·</span>
-          <span className="font-mono tabular-nums text-[#888888] whitespace-nowrap">
-            {tracker.battery}%
-          </span>
         </div>
 
-        <Button
-          variant={tracker.isRunning ? 'warningSoft' : 'primary'}
-          size="xs"
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleRunning();
-          }}
-          disabled={tracker.route.length === 0}
-          className="px-3"
-        >
-          {tracker.isRunning ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-          {tracker.isRunning ? labels.btnPause : labels.btnStart}
-        </Button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <TrackerBatteryControl
+            tier={batteryTier}
+            battery={tracker.battery}
+            onCycleTier={onCycleBatteryTier}
+            labels={batteryLabels}
+          />
+
+          <Button
+            variant={tracker.isRunning ? 'warningSoft' : 'primary'}
+            size="xs"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleRunning();
+            }}
+            disabled={tracker.route.length === 0}
+            className="px-3"
+          >
+            {tracker.isRunning ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+            {tracker.isRunning ? labels.btnPause : labels.btnStart}
+          </Button>
+        </div>
       </div>
     </Card>
   );

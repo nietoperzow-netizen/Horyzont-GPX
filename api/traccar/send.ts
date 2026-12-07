@@ -166,6 +166,7 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
     const body = await readJsonBody(req);
     const {
       serverUrl,
+      method,
       deviceId,
       lat,
       lon,
@@ -175,6 +176,15 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
       altitude,
       batt
     } = body;
+
+    const upstreamMethod = method === undefined
+      ? 'GET'
+      : typeof method === 'string'
+        ? method.trim().toUpperCase()
+        : '';
+    if (upstreamMethod !== 'GET' && upstreamMethod !== 'POST') {
+      return sendJson(res, 400, { ok: false, error: 'Dozwolone są wyłącznie metody HTTP GET oraz POST.' });
+    }
 
     if (typeof deviceId !== 'string' || !deviceId.trim() || deviceId.trim().length > 128) {
       return sendJson(res, 400, { ok: false, error: 'Nieprawidłowy identyfikator urządzenia (Device ID).' });
@@ -213,18 +223,19 @@ export default async function handler(req: VercelRequest, res: ServerResponse) {
     const targetEndpoint = `${parsedUrl.origin}${cleanPath}/?${params.toString()}`;
 
     const upstreamRes = await fetch(targetEndpoint, {
-      method: 'POST',
+      method: upstreamMethod,
       redirect: 'manual',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     });
 
     if (upstreamRes.ok) {
-      return sendJson(res, 200, { ok: true, status: upstreamRes.status });
+      return sendJson(res, 200, { ok: true, status: upstreamRes.status, method: upstreamMethod });
     }
 
     return sendJson(res, 502, {
       ok: false,
       status: upstreamRes.status,
+      method: upstreamMethod,
       error: `Serwer Traccar zwrócił status HTTP ${upstreamRes.status}`
     });
   } catch (error: any) {

@@ -103,6 +103,125 @@ const getResizeCursorForAngle = (angleRad: number): string => {
   return Math.cos(angleRad) * Math.sin(angleRad) > 0 ? 'nwse-resize' : 'nesw-resize';
 };
 
+const splitSegmentsAtPoint = (
+  segments: DrawingSegment[],
+  targetPt: Waypoint,
+  spacingMeters: number
+): DrawingSegment[] => {
+  const updatedSegments: DrawingSegment[] = [];
+
+  for (const seg of segments) {
+    const pts = sampleSegment(seg, spacingMeters);
+    const ptIdx = pts.findIndex(p => haversineDistanceMeters(p, targetPt) < 1.5);
+    if (ptIdx === -1) {
+      updatedSegments.push(seg);
+      continue;
+    }
+
+    const leftPts = pts.slice(0, ptIdx);
+    const rightPts = pts.slice(ptIdx + 1);
+
+    if (seg.type === 'freehand') {
+      if (leftPts.length >= 1) {
+        updatedSegments.push({
+          ...seg,
+          id: `${seg.id}_l_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          points: leftPts
+        });
+      }
+      if (rightPts.length >= 1) {
+        updatedSegments.push({
+          ...seg,
+          id: `${seg.id}_r_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          points: rightPts
+        });
+      }
+    } else if (seg.type === 'road') {
+      const anchorsList = seg.anchors || [];
+      const leftAnchors = anchorsList.filter(a => leftPts.some(p => haversineDistanceMeters(p, a) < 3));
+      const rightAnchors = anchorsList.filter(a => rightPts.some(p => haversineDistanceMeters(p, a) < 3));
+
+      if (leftPts.length >= 1) {
+        updatedSegments.push({
+          ...seg,
+          id: `${seg.id}_l_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          anchors: leftAnchors.length >= 2 ? leftAnchors : leftPts,
+          points: leftPts
+        });
+      }
+      if (rightPts.length >= 1) {
+        updatedSegments.push({
+          ...seg,
+          id: `${seg.id}_r_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          anchors: rightAnchors.length >= 2 ? rightAnchors : rightPts,
+          points: rightPts
+        });
+      }
+    } else if (seg.type === 'polyline') {
+      const verts = seg.vertices || [];
+      const vIdx = verts.findIndex(v => haversineDistanceMeters(v, targetPt) < 1.5);
+      if (vIdx !== -1) {
+        const leftVerts = verts.slice(0, vIdx);
+        const rightVerts = verts.slice(vIdx + 1);
+        if (leftVerts.length >= 1) {
+          updatedSegments.push({
+            ...seg,
+            id: `${seg.id}_l_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            vertices: leftVerts
+          });
+        }
+        if (rightVerts.length >= 1) {
+          updatedSegments.push({
+            ...seg,
+            id: `${seg.id}_r_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            vertices: rightVerts
+          });
+        }
+      } else {
+        if (leftPts.length >= 1) {
+          updatedSegments.push({
+            ...seg,
+            id: `${seg.id}_l_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            vertices: leftPts
+          });
+        }
+        if (rightPts.length >= 1) {
+          updatedSegments.push({
+            ...seg,
+            id: `${seg.id}_r_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            vertices: rightPts
+          });
+        }
+      }
+    } else if (seg.type === 'ellipse') {
+      if (leftPts.length >= 1) {
+        updatedSegments.push({
+          id: `seg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          type: 'freehand',
+          densityFactor: seg.densityFactor,
+          isFinished: true,
+          mode: 'drag',
+          points: leftPts
+        });
+      }
+      if (rightPts.length >= 1) {
+        updatedSegments.push({
+          id: `seg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          type: 'freehand',
+          densityFactor: seg.densityFactor,
+          isFinished: true,
+          mode: 'drag',
+          points: rightPts
+        });
+      }
+    } else {
+      updatedSegments.push(seg);
+    }
+  }
+
+  return updatedSegments;
+};
+
 const SimulationMap: React.FC<SimulationMapProps> = ({
   trackers,
   globalSpeedMultiplier = 1,
@@ -176,6 +295,10 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
   const ringAnglesRef = useRef<Record<string, number>>({});
   const hoveredRingSegmentIdRef = useRef<string | null>(null);
   const hoveredEraseSegmentIdRef = useRef<string | null>(null);
+  const isCtrlDownRef = useRef<boolean>(false);
+  const activeHoveredPointRef = useRef<{
+    setHighlight: (active: boolean) => void;
+  } | null>(null);
 
   const isDrawingModeRef = useRef(isDrawingMode);
   const drawingToolRef = useRef(drawingTool);
@@ -183,6 +306,39 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
   const drawingSegmentsRef = useRef(drawingSegments);
   const drawingSpacingMetersRef = useRef(drawingSpacingMeters);
   const selectedSegmentIdRef = useRef(selectedSegmentId);
+
+  // Track global CTRL key state for eraser point-cut mode
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Control' || e.key === 'Meta') {
+        isCtrlDownRef.current = true;
+        if (hoveredEraseSegmentIdRef.current && !activeHoveredPointRef.current) {
+          hoveredEraseSegmentIdRef.current = null;
+          setHoveredEraseSegmentId(null);
+        }
+        activeHoveredPointRef.current?.setHighlight(true);
+      }
+    };
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Control' || e.key === 'Meta') {
+        isCtrlDownRef.current = false;
+        activeHoveredPointRef.current?.setHighlight(false);
+      }
+    };
+    const handleBlur = () => {
+      isCtrlDownRef.current = false;
+      activeHoveredPointRef.current?.setHighlight(false);
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleBlur);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleBlur);
+    };
+  }, []);
 
   useEffect(() => {
     onClearFocusRef.current = onClearFocus;
@@ -1385,20 +1541,40 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
             interactive: true
           }).addTo(group);
 
-          hitTarget.on('mouseover', () => {
-            hoveredEraseSegmentIdRef.current = seg.id;
-            setHoveredEraseSegmentId(seg.id);
+          hitTarget.on('mouseover', (e: L.LeafletMouseEvent) => {
+            const isCtrl = Boolean(e.originalEvent.ctrlKey || e.originalEvent.metaKey || isCtrlDownRef.current);
+            if (!isCtrl) {
+              hoveredEraseSegmentIdRef.current = seg.id;
+              setHoveredEraseSegmentId(seg.id);
+            }
             if (containerRef.current) {
-              containerRef.current.style.cursor = 'pointer';
+              containerRef.current.style.cursor = isCtrl ? 'crosshair' : 'pointer';
+            }
+          });
+          hitTarget.on('mousemove', (e: L.LeafletMouseEvent) => {
+            const isCtrl = Boolean(e.originalEvent.ctrlKey || e.originalEvent.metaKey || isCtrlDownRef.current);
+            if (!isCtrl) {
+              if (hoveredEraseSegmentIdRef.current !== seg.id) {
+                hoveredEraseSegmentIdRef.current = seg.id;
+                setHoveredEraseSegmentId(seg.id);
+              }
+            } else {
+              if (hoveredEraseSegmentIdRef.current === seg.id) {
+                hoveredEraseSegmentIdRef.current = null;
+                setHoveredEraseSegmentId(null);
+              }
+            }
+            if (containerRef.current) {
+              containerRef.current.style.cursor = isCtrl ? 'crosshair' : 'pointer';
             }
           });
           hitTarget.on('mouseout', () => {
             if (hoveredEraseSegmentIdRef.current === seg.id) {
               hoveredEraseSegmentIdRef.current = null;
               setHoveredEraseSegmentId(null);
-              if (containerRef.current) {
-                containerRef.current.style.cursor = 'crosshair';
-              }
+            }
+            if (containerRef.current) {
+              containerRef.current.style.cursor = 'crosshair';
             }
           });
           hitTarget.on('mousedown', (e) => {
@@ -1406,8 +1582,10 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
               L.DomEvent.stopPropagation(e);
             }
           });
-          hitTarget.on('click', (e) => {
+          hitTarget.on('click', (e: L.LeafletMouseEvent) => {
             L.DomEvent.stopPropagation(e);
+            const isCtrl = Boolean(e.originalEvent.ctrlKey || e.originalEvent.metaKey || isCtrlDownRef.current);
+            if (isCtrl) return;
             hoveredEraseSegmentIdRef.current = null;
             setHoveredEraseSegmentId(null);
             if (containerRef.current) {
@@ -1463,14 +1641,91 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
         const isKeyNode = keyNodePoints.some(k => haversineDistanceMeters(k, pt) < 0.8);
         if (isKeyNode) return;
 
-        L.circleMarker([pt.lat, pt.lon], {
+        const normalDotStyle = {
           radius: MAP_INTERACTION_TOKENS.gpxDotRadius,
-          color: segmentStrokeColor,
+          color: drawingColor,
           weight: 1.6,
           fillColor: '#ffffff',
-          fillOpacity: 1,
-          interactive: false
+          fillOpacity: 1
+        };
+
+        const redDotStyle = {
+          radius: 6,
+          color: '#dc2626',
+          weight: 2,
+          fillColor: '#dc2626',
+          fillOpacity: 1
+        };
+
+        const dotMarker = L.circleMarker([pt.lat, pt.lon], {
+          ...normalDotStyle,
+          interactive: drawingTool === 'eraser'
         }).addTo(group);
+
+        if (drawingTool === 'eraser') {
+          const updateDotVisual = (isCtrl: boolean) => {
+            if (isCtrl) {
+              dotMarker.setStyle(redDotStyle);
+              if (hoveredEraseSegmentIdRef.current === seg.id) {
+                hoveredEraseSegmentIdRef.current = null;
+                setHoveredEraseSegmentId(null);
+              }
+            } else {
+              dotMarker.setStyle(normalDotStyle);
+              if (hoveredEraseSegmentIdRef.current !== seg.id) {
+                hoveredEraseSegmentIdRef.current = seg.id;
+                setHoveredEraseSegmentId(seg.id);
+              }
+            }
+            if (containerRef.current) {
+              containerRef.current.style.cursor = 'pointer';
+            }
+          };
+
+          dotMarker.on('mouseover', (e: L.LeafletMouseEvent) => {
+            const isCtrl = Boolean(e.originalEvent.ctrlKey || e.originalEvent.metaKey || isCtrlDownRef.current);
+            activeHoveredPointRef.current = { setHighlight: updateDotVisual };
+            updateDotVisual(isCtrl);
+          });
+
+          dotMarker.on('mousemove', (e: L.LeafletMouseEvent) => {
+            const isCtrl = Boolean(e.originalEvent.ctrlKey || e.originalEvent.metaKey || isCtrlDownRef.current);
+            updateDotVisual(isCtrl);
+          });
+
+          dotMarker.on('mouseout', () => {
+            if (activeHoveredPointRef.current?.setHighlight === updateDotVisual) {
+              activeHoveredPointRef.current = null;
+            }
+            dotMarker.setStyle(normalDotStyle);
+            if (containerRef.current) {
+              containerRef.current.style.cursor = 'crosshair';
+            }
+            if (hoveredEraseSegmentIdRef.current === seg.id) {
+              hoveredEraseSegmentIdRef.current = null;
+              setHoveredEraseSegmentId(null);
+            }
+          });
+
+          dotMarker.on('click', (e: L.LeafletMouseEvent) => {
+            L.DomEvent.stopPropagation(e);
+            const isCtrl = Boolean(e.originalEvent.ctrlKey || e.originalEvent.metaKey || isCtrlDownRef.current);
+            if (!isCtrl) {
+              hoveredEraseSegmentIdRef.current = null;
+              setHoveredEraseSegmentId(null);
+              onDeleteSegmentRef.current?.(seg.id);
+              return;
+            }
+
+            activeHoveredPointRef.current = null;
+            if (containerRef.current) {
+              containerRef.current.style.cursor = 'crosshair';
+            }
+
+            const updatedSegments = splitSegmentsAtPoint(drawingSegmentsRef.current, pt, drawingSpacingMeters);
+            onChangeDrawingSegmentsRef.current?.(updatedSegments);
+          });
+        }
       });
     });
 
@@ -1567,14 +1822,101 @@ const SimulationMap: React.FC<SimulationMapProps> = ({
           ? MAP_INTERACTION_TOKENS.keyNodeRadius.junction
           : MAP_INTERACTION_TOKENS.keyNodeRadius.default;
 
-      L.circleMarker([pt.lat, pt.lon], {
-        radius,
+      const ownerSegment = drawingSegmentsRef.current.find(s => {
+        if (s.type === 'polyline' && s.vertices.some(v => haversineDistanceMeters(v, pt) < 1.5)) return true;
+        if (s.type === 'freehand' && s.points.some(p => haversineDistanceMeters(p, pt) < 1.5)) return true;
+        if (s.type === 'road' && s.anchors.some(a => haversineDistanceMeters(a, pt) < 1.5)) return true;
+        const pts = sampleSegment(s, drawingSpacingMeters);
+        return pts.some(p => haversineDistanceMeters(p, pt) < 1.5);
+      });
+
+      const normalNodeStyle = {
+        radius: drawingTool === 'eraser' ? Math.max(radius, 7) : radius,
         color: isSnapped ? MAP_INTERACTION_TOKENS.strokeColor.accent : MAP_INTERACTION_TOKENS.strokeColor.neutral,
         weight: isSnapped ? 3 : isJunction ? 2.6 : 2.1,
         fillColor: isSnapped ? '#eff6ff' : isJunction ? MAP_INTERACTION_TOKENS.strokeColor.junctionFill : '#ffffff',
-        fillOpacity: 1,
-        interactive: false
+        fillOpacity: 1
+      };
+
+      const redNodeStyle = {
+        radius: Math.max(radius + 2, 8.5),
+        color: '#dc2626',
+        weight: 2.5,
+        fillColor: '#dc2626',
+        fillOpacity: 1
+      };
+
+      const nodeMarker = L.circleMarker([pt.lat, pt.lon], {
+        ...normalNodeStyle,
+        interactive: drawingTool === 'eraser'
       }).addTo(group);
+
+      if (drawingTool === 'eraser') {
+        const updateNodeVisual = (isCtrl: boolean) => {
+          if (isCtrl) {
+            nodeMarker.setStyle(redNodeStyle);
+            if (ownerSegment && hoveredEraseSegmentIdRef.current === ownerSegment.id) {
+              hoveredEraseSegmentIdRef.current = null;
+              setHoveredEraseSegmentId(null);
+            }
+          } else {
+            nodeMarker.setStyle(normalNodeStyle);
+            if (ownerSegment && hoveredEraseSegmentIdRef.current !== ownerSegment.id) {
+              hoveredEraseSegmentIdRef.current = ownerSegment.id;
+              setHoveredEraseSegmentId(ownerSegment.id);
+            }
+          }
+          if (containerRef.current) {
+            containerRef.current.style.cursor = 'pointer';
+          }
+        };
+
+        nodeMarker.on('mouseover', (e: L.LeafletMouseEvent) => {
+          const isCtrl = Boolean(e.originalEvent.ctrlKey || e.originalEvent.metaKey || isCtrlDownRef.current);
+          activeHoveredPointRef.current = { setHighlight: updateNodeVisual };
+          updateNodeVisual(isCtrl);
+        });
+
+        nodeMarker.on('mousemove', (e: L.LeafletMouseEvent) => {
+          const isCtrl = Boolean(e.originalEvent.ctrlKey || e.originalEvent.metaKey || isCtrlDownRef.current);
+          updateNodeVisual(isCtrl);
+        });
+
+        nodeMarker.on('mouseout', () => {
+          if (activeHoveredPointRef.current?.setHighlight === updateNodeVisual) {
+            activeHoveredPointRef.current = null;
+          }
+          nodeMarker.setStyle(normalNodeStyle);
+          if (containerRef.current) {
+            containerRef.current.style.cursor = 'crosshair';
+          }
+          if (ownerSegment && hoveredEraseSegmentIdRef.current === ownerSegment.id) {
+            hoveredEraseSegmentIdRef.current = null;
+            setHoveredEraseSegmentId(null);
+          }
+        });
+
+        nodeMarker.on('click', (e: L.LeafletMouseEvent) => {
+          L.DomEvent.stopPropagation(e);
+          const isCtrl = Boolean(e.originalEvent.ctrlKey || e.originalEvent.metaKey || isCtrlDownRef.current);
+          if (!isCtrl) {
+            if (ownerSegment) {
+              hoveredEraseSegmentIdRef.current = null;
+              setHoveredEraseSegmentId(null);
+              onDeleteSegmentRef.current?.(ownerSegment.id);
+            }
+            return;
+          }
+
+          activeHoveredPointRef.current = null;
+          if (containerRef.current) {
+            containerRef.current.style.cursor = 'crosshair';
+          }
+
+          const updatedSegments = splitSegmentsAtPoint(drawingSegmentsRef.current, pt, drawingSpacingMeters);
+          onChangeDrawingSegmentsRef.current?.(updatedSegments);
+        });
+      }
     });
 
     // 5. Render Radial Endpoint GPX Density Ring controls at fixed screen pixel size (70px..150px diameter)

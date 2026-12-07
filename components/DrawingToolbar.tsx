@@ -167,7 +167,7 @@ const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
               className="w-28 sm:w-36"
               aria-label={labels.labelGpxDensity}
             />
-            <span className="text-[11px] font-mono tabular-nums text-[#171717] whitespace-nowrap">
+            <span className="text-[11px] font-mono tabular-nums text-[#171717] whitespace-nowrap w-[84px] text-right shrink-0">
               {labels.labelDensitySpacing}{' '}
               {spacingMeters >= 1000
                 ? `${Number((spacingMeters / 1000).toFixed(1))} km`
@@ -177,11 +177,13 @@ const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
 
           <div className="w-px h-4 bg-[#eaeaea] hidden sm:block" />
 
-          <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums">
-            <Badge variant="neutral" mono className="text-[11px] font-semibold">
+          <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums shrink-0">
+            <Badge variant="neutral" mono className="text-[11px] font-semibold w-[76px] justify-center shrink-0">
               {pointCount} pkt
             </Badge>
-            <span className="text-[#666666]">{distanceKm.toFixed(2)} km</span>
+            <span className="text-[#666666] w-[68px] text-right whitespace-nowrap shrink-0">
+              {distanceKm.toFixed(2)} km
+            </span>
           </div>
 
           {ellipseDimensions && onUpdateEllipseDimensions && (
@@ -238,20 +240,19 @@ const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
               </span>
               {segments.map((seg, idx) => {
                 const isSelected = seg.id === activeSegment.id;
-                const factor = seg.densityFactor ?? 1;
                 return (
                   <button
                     key={seg.id}
                     type="button"
                     onClick={() => onSelectSegment(seg.id)}
                     className={cn(
-                      'px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums transition-colors cursor-pointer',
+                      'w-[44px] px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums text-center whitespace-nowrap shrink-0 transition-colors cursor-pointer',
                       isSelected
                         ? 'bg-[#171717] text-white'
                         : 'bg-[#fafafa] hover:bg-[#f4f4f5] text-[#666666] border border-[#eaeaea]'
                     )}
                   >
-                    #{idx + 1}{factor !== 1 ? ` · ${Number(factor.toFixed(2))}x` : ''}
+                    #{idx + 1}
                   </button>
                 );
               })}
@@ -270,8 +271,11 @@ const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
                 aria-label={labels.labelSegmentDensity}
               />
               <span className="text-[10px] font-mono text-[#888888]">3x</span>
-              <Badge variant="accent" mono className="font-semibold min-w-[38px] justify-center">
-                {Number(activeFactor.toFixed(2))}x
+              <Badge variant="accent" mono className="font-semibold w-[52px] justify-center shrink-0">
+                {(() => {
+                  const r = Number(activeFactor.toFixed(2));
+                  return Number.isInteger(r) ? r.toFixed(1) : String(r);
+                })()}x
               </Badge>
               {activeFactor !== 1 && (
                 <Button

@@ -5,8 +5,12 @@ export interface Waypoint {
   time?: string;
 }
 
+export type OsmAndHttpMethod = 'GET' | 'POST';
+export type BatteryTier = 'high' | 'medium' | 'low';
+
 export interface SimulationConfig {
   serverUrl: string;
+  httpMethod: OsmAndHttpMethod;
   deviceId: string;
   interval: number; // in milliseconds
   speedMultiplier: number; // 1x, 2x, etc.
@@ -84,6 +88,8 @@ export interface TrackerInstance {
   color: string;
   speedMultiplier: number;
   battery: number;
+  batteryTier?: BatteryTier;
+  batteryStart?: number;
   isCollapsed?: boolean;
 }
 
@@ -96,6 +102,8 @@ export interface ExportedTrackerSettings {
   color: string;
   speedMultiplier: number;
   battery: number;
+  batteryTier?: BatteryTier;
+  batteryStart?: number;
   savedRouteId?: string;
   gpxFileName?: string;
   route?: Waypoint[];

@@ -132,6 +132,7 @@ async function startServer() {
     try {
       const {
         serverUrl,
+        method,
         deviceId,
         lat,
         lon,
@@ -141,6 +142,15 @@ async function startServer() {
         altitude,
         batt
       } = req.body ?? {};
+
+      const upstreamMethod = method === undefined
+        ? 'GET'
+        : typeof method === 'string'
+          ? method.trim().toUpperCase()
+          : '';
+      if (upstreamMethod !== 'GET' && upstreamMethod !== 'POST') {
+        return res.status(400).json({ ok: false, error: 'Dozwolone są wyłącznie metody HTTP GET oraz POST.' });
+      }
 
       if (typeof deviceId !== 'string' || !deviceId.trim() || deviceId.trim().length > 128) {
         return res.status(400).json({ ok: false, error: 'Nieprawidłowy identyfikator urządzenia (Device ID).' });
@@ -179,18 +189,19 @@ async function startServer() {
       const targetEndpoint = `${parsedUrl.origin}${cleanPath}/?${params.toString()}`;
 
       const upstreamRes = await fetch(targetEndpoint, {
-        method: 'POST',
+        method: upstreamMethod,
         redirect: 'manual',
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
       });
 
       if (upstreamRes.ok) {
-        return res.json({ ok: true, status: upstreamRes.status });
+        return res.json({ ok: true, status: upstreamRes.status, method: upstreamMethod });
       }
 
       return res.status(502).json({
         ok: false,
         status: upstreamRes.status,
+        method: upstreamMethod,
         error: `Serwer Traccar zwrócił status HTTP ${upstreamRes.status}`
       });
     } catch (error: any) {

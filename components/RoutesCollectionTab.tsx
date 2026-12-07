@@ -1,7 +1,11 @@
 import React, { useState } from 'react';
 import {
+  Bike,
+  Car,
+  Check,
   Download,
   FileCode,
+  Footprints,
   Pencil,
   Plus,
   Route as RouteIcon,
@@ -9,7 +13,7 @@ import {
   Upload,
   UserCheck
 } from 'lucide-react';
-import { SavedRoute, TrackerInstance } from '../types';
+import { DrawingSegment, RoadProfile, SavedRoute, TrackerInstance } from '../types';
 import RouteSilhouette from './RouteSilhouette';
 import { GitHubIcon } from './GitHubImportModal';
 import {
@@ -23,7 +27,8 @@ import {
   ContextMenuItem,
   ContextMenuSeparator,
   Input,
-  StatusDot
+  StatusDot,
+  cn
 } from './ui';
 
 interface RoutesCollectionTabProps {
@@ -35,6 +40,7 @@ interface RoutesCollectionTabProps {
   onEditRoute: (route: SavedRoute) => void;
   onRenameRoute: (routeId: string, newName: string) => void;
   onAssignRouteToTracker: (routeId: string, trackerUid: string) => void;
+  onUnassignRouteFromTracker: (trackerUid: string) => void;
   onCreateTrackerWithRoute: (routeId: string) => void;
   onDownloadRouteGpx: (route: SavedRoute) => void;
   onDeleteRoute: (routeId: string) => void;
@@ -50,6 +56,7 @@ interface RoutesCollectionTabProps {
     routesEmptyDesc: string;
     ctxAssignToTracker: string;
     ctxCreateTrackerWithRoute: string;
+    ctxUnassignFromTracker?: string;
     ctxRightClickHint: string;
     btnEditRoute: string;
     btnDownloadGpx: string;
@@ -60,6 +67,9 @@ interface RoutesCollectionTabProps {
     shapeRoad: string;
     shapeMixed: string;
     shapeImported?: string;
+    roadProfileCar?: string;
+    roadProfileBike?: string;
+    roadProfileFoot?: string;
     githubOriginLabel?: string;
     localFileOriginLabel?: string;
   };
@@ -80,6 +90,7 @@ const RoutesCollectionTab: React.FC<RoutesCollectionTabProps> = ({
   onEditRoute,
   onRenameRoute,
   onAssignRouteToTracker,
+  onUnassignRouteFromTracker,
   onCreateTrackerWithRoute,
   onDownloadRouteGpx,
   onDeleteRoute,
@@ -198,8 +209,8 @@ const RoutesCollectionTab: React.FC<RoutesCollectionTabProps> = ({
           </div>
 
           {savedRoutes.map((route) => {
-            const assignedTracker = trackers.find(t => t.savedRouteId === route.id);
-            const accent = assignedTracker?.color || '#171717';
+            const assignedTrackers = trackers.filter(t => t.savedRouteId === route.id);
+            const accent = assignedTrackers[0]?.color || '#171717';
             const isImported =
               route.shapeType === 'imported' ||
               route.sourceOrigin === 'github' ||
@@ -241,25 +252,104 @@ const RoutesCollectionTab: React.FC<RoutesCollectionTabProps> = ({
                   ) : null}
 
                   {/* Top-Right Shape / Type Badge */}
-                  <Badge
-                    variant={isImported ? 'imported' : 'outline'}
-                    className="absolute top-2 right-2"
-                  >
-                    {isImported ? (labels.shapeImported || 'Wczytana') : shapeLabel(route.shapeType)}
-                  </Badge>
+                  {isImported ? (
+                    <Badge variant="imported" className="absolute top-2 right-2">
+                      {labels.shapeImported || 'Wczytana'}
+                    </Badge>
+                  ) : route.shapeType === 'road' ? (
+                    (() => {
+                      const roadSegs = (route.segments || []).filter(
+                        (seg): seg is Extract<DrawingSegment, { type: 'road' }> => seg.type === 'road'
+                      );
+                      const profiles: RoadProfile[] =
+                        roadSegs.length > 0
+                          ? Array.from(new Set(roadSegs.map((s) => s.profile)))
+                          : ['car'];
+                      const profileTitle = profiles
+                        .map((p) =>
+                          p === 'bike'
+                            ? labels.roadProfileBike || 'Rower'
+                            : p === 'foot'
+                              ? labels.roadProfileFoot || 'Pieszy'
+                              : labels.roadProfileCar || 'Samochód'
+                        )
+                        .join(' · ');
 
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onEditRoute(route);
-                    }}
-                    className="absolute bottom-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity bg-white/95 shadow-sm"
+                      return (
+                        <span
+                          className="absolute top-2 right-2 inline-flex items-center gap-1.5 text-[#c8c8ce]"
+                          title={profileTitle}
+                          aria-label={profileTitle}
+                        >
+                          {profiles.map((p) =>
+                            p === 'bike' ? (
+                              <Bike key={p} className="w-10 h-10" strokeWidth={1.75} />
+                            ) : p === 'foot' ? (
+                              <Footprints key={p} className="w-10 h-10" strokeWidth={1.75} />
+                            ) : (
+                              <Car key={p} className="w-10 h-10" strokeWidth={1.75} />
+                            )
+                          )}
+                        </span>
+                      );
+                    })()
+                  ) : route.shapeType === 'freehand' ? (
+                    <span
+                      className="absolute top-2 right-2 inline-flex items-center text-[#c8c8ce]"
+                      title={labels.shapeFreehand}
+                      aria-label={labels.shapeFreehand}
+                    >
+                      <Pencil className="w-8 h-8" strokeWidth={1.75} />
+                    </span>
+                  ) : (
+                    <Badge variant="outline" className="absolute top-2 right-2">
+                      {shapeLabel(route.shapeType)}
+                    </Badge>
+                  )}
+
+                  <div
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    className="absolute bottom-2 right-2 flex items-center gap-0.5 rounded-md bg-white/95 border border-[#eaeaea] p-0.5 shadow-xs"
                   >
-                    <Pencil className="w-3 h-3" />
-                    <span>{labels.btnEditRoute}</span>
-                  </Button>
+                    <Button
+                      variant="ghost"
+                      size="iconSm"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onEditRoute(route);
+                      }}
+                      title={labels.btnEditRoute}
+                      aria-label={labels.btnEditRoute}
+                      className="hover:bg-[#fafafa]"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="iconSm"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDownloadRouteGpx(route);
+                      }}
+                      title={labels.btnDownloadGpx}
+                      aria-label={labels.btnDownloadGpx}
+                      className="hover:bg-[#fafafa]"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </Button>
+                    <Button
+                      variant="dangerGhost"
+                      size="iconSm"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteRoute(route.id);
+                      }}
+                      title={labels.btnDeleteRoute}
+                      aria-label={labels.btnDeleteRoute}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </Button>
+                  </div>
                 </div>
 
                 {/* Card Footer: Inline Name, Metrics, Actions */}
@@ -277,16 +367,31 @@ const RoutesCollectionTab: React.FC<RoutesCollectionTabProps> = ({
                     </span>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#f4f4f5]">
-                    {selectedTracker ? (
+                  <div className="flex items-center gap-1.5 flex-wrap pt-2 border-t border-[#f4f4f5]">
+                    {assignedTrackers.length > 0 ? (
+                      assignedTrackers.map((assigned) => (
+                        <button
+                          key={assigned.uid}
+                          type="button"
+                          onClick={(e) => handleCardContextMenu(e, route.id)}
+                          title={`${labels.ctxAssignToTracker}: ${assigned.name || assigned.id}`}
+                          className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-[#eaeaea] bg-[#fafafa] hover:border-[#d4d4d8] hover:bg-white text-[11px] font-medium text-[#171717] transition-colors cursor-pointer max-w-full"
+                        >
+                          <StatusDot color={assigned.color} className="w-2 h-2 shrink-0" />
+                          <span className="truncate max-w-[140px]">
+                            {assigned.name || assigned.id}
+                          </span>
+                        </button>
+                      ))
+                    ) : selectedTracker ? (
                       <Button
                         variant="secondary"
                         size="xs"
                         onClick={() => onAssignRouteToTracker(route.id, selectedTracker.uid)}
-                        className="px-2.5 truncate max-w-[180px]"
+                        className="px-2.5 truncate max-w-[190px] text-[#666666] hover:text-[#171717]"
                         title={`${labels.ctxAssignToTracker}: ${selectedTracker.name || selectedTracker.id}`}
                       >
-                        <StatusDot color={selectedTracker.color} className="w-2 h-2" />
+                        <UserCheck className="w-3 h-3 shrink-0" />
                         <span className="truncate">{selectedTracker.name || selectedTracker.id}</span>
                       </Button>
                     ) : (
@@ -296,40 +401,10 @@ const RoutesCollectionTab: React.FC<RoutesCollectionTabProps> = ({
                         onClick={(e) => handleCardContextMenu(e, route.id)}
                         className="px-2.5 text-[#666666] hover:text-[#171717]"
                       >
-                        <UserCheck className="w-3 h-3" />
+                        <UserCheck className="w-3 h-3 shrink-0" />
                         <span>{labels.ctxAssignToTracker}</span>
                       </Button>
                     )}
-
-                    <div className="flex items-center gap-1 shrink-0">
-                      <Button
-                        variant="ghost"
-                        size="iconSm"
-                        onClick={() => onEditRoute(route)}
-                        title={labels.btnEditRoute}
-                        aria-label={labels.btnEditRoute}
-                        className="border border-transparent hover:border-[#eaeaea] hover:bg-[#fafafa]"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="iconSm"
-                        onClick={() => onDownloadRouteGpx(route)}
-                        title={labels.btnDownloadGpx}
-                        className="border border-transparent hover:border-[#eaeaea] hover:bg-[#fafafa]"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                      </Button>
-                      <Button
-                        variant="dangerGhost"
-                        size="iconSm"
-                        onClick={() => onDeleteRoute(route.id)}
-                        title={labels.btnDeleteRoute}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </Button>
-                    </div>
                   </div>
                 </div>
               </Card>
@@ -381,27 +456,54 @@ const RoutesCollectionTab: React.FC<RoutesCollectionTabProps> = ({
           </span>
         </ContextMenuItem>
         {trackers.length > 0 && <ContextMenuSeparator />}
-        {trackers.map((tracker) => (
-          <ContextMenuItem
-            key={tracker.uid}
-            onClick={() => {
-              if (contextMenu) {
-                onAssignRouteToTracker(contextMenu.routeId, tracker.uid);
-                setContextMenu(null);
-              }
-            }}
-          >
-            <span className="flex items-center gap-2 min-w-0">
-              <StatusDot color={tracker.color} />
-              <span className="font-medium text-[#171717] truncate">
-                {tracker.name || tracker.id}
-              </span>
-            </span>
-            <span className="text-[10px] font-mono text-[#888888] shrink-0 truncate max-w-[76px]">
-              {tracker.id}
-            </span>
-          </ContextMenuItem>
-        ))}
+        {trackers.map((tracker) => {
+          const isAssigned = Boolean(contextMenu && tracker.savedRouteId === contextMenu.routeId);
+          return (
+            <div
+              key={tracker.uid}
+              className="flex items-center hover:bg-[#fafafa] transition-colors"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  if (contextMenu) {
+                    onAssignRouteToTracker(contextMenu.routeId, tracker.uid);
+                    setContextMenu(null);
+                  }
+                }}
+                className="flex-1 min-w-0 px-3 py-1.5 text-left flex items-center justify-between gap-2 cursor-pointer"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <StatusDot color={tracker.color} />
+                  <span className={cn('font-medium truncate', isAssigned ? 'text-[#0070f3]' : 'text-[#171717]')}>
+                    {tracker.name || tracker.id}
+                  </span>
+                </span>
+                <span className="flex items-center gap-1.5 shrink-0">
+                  {isAssigned && <Check className="w-3 h-3 text-[#0070f3]" />}
+                  <span className="text-[10px] font-mono text-[#888888] truncate max-w-[76px]">
+                    {tracker.id}
+                  </span>
+                </span>
+              </button>
+              {isAssigned && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onUnassignRouteFromTracker(tracker.uid);
+                    setContextMenu(null);
+                  }}
+                  title={labels.ctxUnassignFromTracker || 'Odepnij trasę od trackera'}
+                  aria-label={labels.ctxUnassignFromTracker || 'Odepnij trasę od trackera'}
+                  className="mr-2 p-1 rounded text-[#ef4444] hover:text-[#dc2626] hover:bg-red-50 transition-colors cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          );
+        })}
       </ContextMenu>
     </div>
   );

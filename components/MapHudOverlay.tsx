@@ -31,37 +31,39 @@ export const MapHudOverlay: React.FC<MapHudOverlayProps> = ({
     <div
       id="tour-status-panel"
       className={cn(
-        'absolute top-4 right-4 flex flex-col gap-2 items-end pointer-events-none max-w-[340px]',
+        'absolute top-4 right-4 flex flex-col gap-2 items-end pointer-events-none w-[292px]',
         UI_TOKENS.zIndex.mapHud
       )}
     >
       <div
         className={cn(
-          'bg-white/95 backdrop-blur-md border border-[#eaeaea] px-3.5 py-2.5 rounded-lg flex items-center gap-4 pointer-events-auto',
+          'w-full bg-white/95 backdrop-blur-md border border-[#eaeaea] px-3.5 py-2.5 rounded-lg flex items-center justify-between gap-3 pointer-events-auto',
           UI_TOKENS.elevation.floatingPanel
         )}
       >
-        <div className="flex flex-col gap-0.5">
-          <div className="text-[10px] text-[#888888] uppercase tracking-wider font-medium">
+        <div className="flex flex-col gap-0.5 flex-1 min-w-0">
+          <div className="text-[10px] text-[#888888] uppercase tracking-wider font-medium whitespace-nowrap">
             {labels.hudActiveObjects}
           </div>
           <div className="flex items-center gap-2">
             <StatusDot active={anyRunning} />
-            <span className="text-xs font-mono tabular-nums font-semibold text-[#171717] whitespace-nowrap">
-              {runningCount} / {totalTrackers}
+            <span className="inline-flex items-center text-xs font-mono tabular-nums font-semibold text-[#171717] whitespace-nowrap shrink-0">
+              <span className="inline-block w-[2ch] text-right">{runningCount}</span>
+              <span className="inline-block w-[1.5ch] text-center text-[#888888]">/</span>
+              <span className="inline-block w-[2ch] text-left">{totalTrackers}</span>
             </span>
-            <span className="text-xs text-[#666666] whitespace-nowrap">
+            <span className="text-xs text-[#666666] whitespace-nowrap w-[68px] shrink-0">
               {anyRunning ? labels.hudTransmitting : labels.hudIdle}
             </span>
           </div>
         </div>
-        <div className="w-px h-7 bg-[#eaeaea]" />
-        <div className="flex flex-col gap-0.5">
-          <div className="text-[10px] text-[#888888] uppercase tracking-wider font-medium">
+        <div className="w-px h-7 bg-[#eaeaea] shrink-0" />
+        <div className="flex flex-col gap-0.5 w-[78px] shrink-0">
+          <div className="text-[10px] text-[#888888] uppercase tracking-wider font-medium whitespace-nowrap">
             {labels.loopTitle}
           </div>
           <div className="flex items-center gap-1.5">
-            <Repeat className={cn('w-3 h-3', isLooping ? 'text-[#0070f3]' : 'text-[#a1a1aa]')} />
+            <Repeat className={cn('w-3 h-3 shrink-0', isLooping ? 'text-[#0070f3]' : 'text-[#a1a1aa]')} />
             <span className="text-xs font-medium text-[#171717] whitespace-nowrap">
               {isLooping ? labels.on : labels.off}
             </span>

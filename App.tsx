@@ -21,6 +21,15 @@ import { Waypoint, SimulationConfig, LogEntry, TrackerInstance, ExportedSettings
 import { DEFAULT_CONFIG, DIAGNOSTIC_POINTS } from './constants';
 import { sendLocationUpdate, testConnection, normalizeTraccarServerUrl, calculateBearing } from './services/traccarService';
 import {
+  BATTERY_TIER_RANGES,
+  clampBatteryToTier,
+  computeNextSimulationBattery,
+  createTrackerBatteryState,
+  getNextBatteryTier,
+  inferBatteryTier,
+  isBatteryTier
+} from './services/batteryService';
+import {
   calculateRouteDistanceKm,
   cloneDrawingSegments,
   densityLevelToSpacingMeters,
@@ -103,6 +112,7 @@ const App: React.FC = () => {
     if (!initialConfig.serverUrl || initialConfig.serverUrl === 'http://demo.traccar.org:5055') {
       initialConfig.serverUrl = DEFAULT_CONFIG.serverUrl;
     }
+    initialConfig.httpMethod = initialConfig.httpMethod === 'POST' ? 'POST' : 'GET';
     if (urlServer) initialConfig.serverUrl = urlServer;
     if (urlId) initialConfig.deviceId = urlId;
     return initialConfig;
@@ -127,6 +137,29 @@ const App: React.FC = () => {
         if (Array.isArray(parsed) && parsed.length > 0) {
           return parsed.slice(0, 10).map((item: any, idx: number) => {
             const restoredRoute = Array.isArray(item.route) ? item.route : [];
+            const resolvedTier = isBatteryTier(item.batteryTier)
+              ? item.batteryTier
+              : (typeof item.battery === 'number' && item.battery < 100
+                  ? inferBatteryTier(item.battery)
+                  : 'high');
+            const tierRange = BATTERY_TIER_RANGES[resolvedTier];
+            const hasValidBattery =
+              typeof item.battery === 'number' &&
+              Number.isFinite(item.battery) &&
+              item.battery >= tierRange.min &&
+              item.battery <= tierRange.max;
+            const fallbackBatteryState = createTrackerBatteryState(resolvedTier);
+            const battery = hasValidBattery
+              ? clampBatteryToTier(item.battery, resolvedTier)
+              : fallbackBatteryState.battery;
+            const batteryStart =
+              typeof item.batteryStart === 'number' &&
+              Number.isFinite(item.batteryStart) &&
+              item.batteryStart >= tierRange.min &&
+              item.batteryStart <= tierRange.max
+                ? clampBatteryToTier(item.batteryStart, resolvedTier)
+                : battery;
+
             return {
               uid: typeof item.uid === 'string' && item.uid ? item.uid : createTrackerUid(),
               id: typeof item.id === 'string' && item.id.trim() ? item.id : `device_0${idx + 1}`,
@@ -140,7 +173,9 @@ const App: React.FC = () => {
               lastSentTime: null,
               color: item.color || TRACKER_COLORS[idx % TRACKER_COLORS.length],
               speedMultiplier: typeof item.speedMultiplier === 'number' && item.speedMultiplier > 0 ? item.speedMultiplier : 1,
-              battery: typeof item.battery === 'number' ? item.battery : 100,
+              battery,
+              batteryTier: resolvedTier,
+              batteryStart,
               isCollapsed: Boolean(item.isCollapsed)
             };
           });
@@ -162,7 +197,7 @@ const App: React.FC = () => {
         lastSentTime: null,
         color: TRACKER_COLORS[0],
         speedMultiplier: 1,
-        battery: 100
+        ...createTrackerBatteryState('high')
       }
     ];
   });
@@ -271,6 +306,8 @@ const App: React.FC = () => {
       color: tr.color,
       speedMultiplier: tr.speedMultiplier,
       battery: tr.battery,
+      batteryTier: tr.batteryTier,
+      batteryStart: tr.batteryStart,
       savedRouteId: tr.savedRouteId,
       gpxFileName: tr.gpxFileName,
       route: tr.route,
@@ -374,11 +411,14 @@ const App: React.FC = () => {
           configRef.current.serverUrl,
           testId,
           point,
-          100, 0, 100
+          100,
+          0,
+          100,
+          configRef.current.httpMethod
         );
 
         if (success) {
-          addLog(`[TEST] Sent ${point.time} (${testId}) → ${configRef.current.serverUrl}`, 'success');
+          addLog(`[TEST] Sent (${configRef.current.httpMethod}) ${point.time} (${testId}) → ${configRef.current.serverUrl}`, 'success');
         }
       } catch (err: any) {
         addLog(`[TEST Error] (${testId}) ${err?.message || 'Network error'}`, 'error');
@@ -404,17 +444,18 @@ const App: React.FC = () => {
     if (!normalized) {
       return { ok: false, error: 'Adres serwera nie może być pusty.' };
     }
-    const nextConfig = { ...configRef.current, serverUrl: normalized };
+    const method = configRef.current.httpMethod === 'POST' ? 'POST' : 'GET';
+    const nextConfig = { ...configRef.current, serverUrl: normalized, httpMethod: method };
     configRef.current = nextConfig;
     setConfig(nextConfig);
 
     const testId = activeTestDeviceIdRef.current;
-    addLog(`[SERWER] Zatwierdzono adres ${normalized} (test ID: ${testId})...`, 'info');
-    const result = await testConnection(normalized, testId);
+    addLog(`[SERWER] Zatwierdzono adres ${normalized} (${method}, test ID: ${testId})...`, 'info');
+    const result = await testConnection(normalized, testId, method);
     if (result.ok) {
-      addLog(`[SERWER] Połączono z ${normalized} (HTTP ${result.status ?? 200}, ID: ${testId}).`, 'success');
+      addLog(`[SERWER] Połączono z ${normalized} (${method} · HTTP ${result.status ?? 200}, ID: ${testId}).`, 'success');
     } else {
-      addLog(`[SERWER] Błąd dla ${normalized} (ID: ${testId}): ${result.error || `HTTP ${result.status}`}`, 'error');
+      addLog(`[SERWER] Błąd dla ${normalized} (${method}, ID: ${testId}): ${result.error || `HTTP ${result.status}`}`, 'error');
     }
     return result;
   };
@@ -508,6 +549,8 @@ const App: React.FC = () => {
         color: tr.color,
         speedMultiplier: tr.speedMultiplier,
         battery: tr.battery,
+        batteryTier: tr.batteryTier,
+        batteryStart: tr.batteryStart,
         savedRouteId: tr.savedRouteId,
         gpxFileName: tr.gpxFileName,
         route: tr.route,
@@ -552,11 +595,17 @@ const App: React.FC = () => {
         simulationTimersRef.current = {};
 
         if (parsed.config && typeof parsed.config === 'object') {
-          setConfig(prev => ({
-            ...DEFAULT_CONFIG,
-            ...prev,
-            ...parsed.config
-          }));
+          setConfig(prev => {
+            const merged = {
+              ...DEFAULT_CONFIG,
+              ...prev,
+              ...parsed.config
+            };
+            return {
+              ...merged,
+              httpMethod: merged.httpMethod === 'POST' ? 'POST' : 'GET'
+            };
+          });
         }
 
         if (typeof parsed.globalPrefix === 'string') {
@@ -580,6 +629,28 @@ const App: React.FC = () => {
         if (Array.isArray(parsed.trackers) && parsed.trackers.length > 0) {
           const restored: TrackerInstance[] = parsed.trackers.slice(0, 10).map((item, idx) => {
             const route: Waypoint[] = Array.isArray(item.route) ? item.route : [];
+            const resolvedTier = isBatteryTier(item.batteryTier)
+              ? item.batteryTier
+              : (typeof item.battery === 'number' && item.battery < 100
+                  ? inferBatteryTier(item.battery)
+                  : 'high');
+            const tierRange = BATTERY_TIER_RANGES[resolvedTier];
+            const hasValidBattery =
+              typeof item.battery === 'number' &&
+              Number.isFinite(item.battery) &&
+              item.battery >= tierRange.min &&
+              item.battery <= tierRange.max;
+            const fallbackBatteryState = createTrackerBatteryState(resolvedTier);
+            const battery = hasValidBattery
+              ? clampBatteryToTier(item.battery, resolvedTier)
+              : fallbackBatteryState.battery;
+            const batteryStart =
+              typeof item.batteryStart === 'number' &&
+              Number.isFinite(item.batteryStart) &&
+              item.batteryStart >= tierRange.min &&
+              item.batteryStart <= tierRange.max
+                ? clampBatteryToTier(item.batteryStart, resolvedTier)
+                : battery;
 
             return {
               uid: createTrackerUid(),
@@ -594,7 +665,9 @@ const App: React.FC = () => {
               lastSentTime: null,
               color: item.color || TRACKER_COLORS[idx % TRACKER_COLORS.length],
               speedMultiplier: typeof item.speedMultiplier === 'number' && item.speedMultiplier > 0 ? item.speedMultiplier : 1,
-              battery: typeof item.battery === 'number' ? item.battery : 100,
+              battery,
+              batteryTier: resolvedTier,
+              batteryStart,
               isCollapsed: Boolean(item.isCollapsed)
             };
           });
@@ -636,7 +709,7 @@ const App: React.FC = () => {
         lastSentTime: null,
         color: TRACKER_COLORS[prev.length % TRACKER_COLORS.length],
         speedMultiplier: 1,
-        battery: 100
+        ...createTrackerBatteryState('high')
       }
     ]);
     addLog(`Added new tracker: ${newId}`, 'success');
@@ -689,6 +762,25 @@ const App: React.FC = () => {
     addLog(`${target.name || target.id} ← ${saved.name} (${saved.route.length} pkt)`, 'success');
   };
 
+  const unassignRouteFromTracker = (trackerUid: string) => {
+    const target = trackers.find(t => t.uid === trackerUid);
+    if (!target) return;
+    if (simulationTimersRef.current[trackerUid]) {
+      clearTimeout(simulationTimersRef.current[trackerUid]);
+      delete simulationTimersRef.current[trackerUid];
+    }
+    setTrackers(prev => prev.map(t => t.uid === trackerUid ? {
+      ...t,
+      route: [],
+      savedRouteId: undefined,
+      gpxFileName: undefined,
+      currentIndex: 0,
+      isRunning: false,
+      isWaitingToLoop: false
+    } : t));
+    addLog(`${target.name || target.id} — ${lang === 'pl' ? 'odpięto trasę' : 'route unassigned'}`, 'info');
+  };
+
   const createTrackerWithSavedRoute = (routeId: string) => {
     if (trackers.length >= 10) {
       addLog("Maximum 10 trackers allowed in group.", 'error');
@@ -716,7 +808,7 @@ const App: React.FC = () => {
         lastSentTime: null,
         color: TRACKER_COLORS[prev.length % TRACKER_COLORS.length],
         speedMultiplier: 1,
-        battery: 100
+        ...createTrackerBatteryState('high')
       }
     ]);
     setSelectedTrackerUid(newUid);
@@ -1172,6 +1264,19 @@ const App: React.FC = () => {
     }));
   };
 
+  const cycleTrackerBatteryTier = (uid: string) => {
+    setTrackers(prev => prev.map(t => {
+      if (t.uid !== uid) return t;
+      const currentTier = t.batteryTier ?? inferBatteryTier(t.battery);
+      const nextTier = getNextBatteryTier(currentTier);
+      const nextBatteryState = createTrackerBatteryState(nextTier);
+      return {
+        ...t,
+        ...nextBatteryState
+      };
+    }));
+  };
+
   const startAllTrackers = () => {
     setTrackers(prev => prev.map(t => {
       if (t.route.length === 0) return t;
@@ -1183,12 +1288,21 @@ const App: React.FC = () => {
   const stopAllTrackers = () => {
     (Object.values(simulationTimersRef.current) as ReturnType<typeof setTimeout>[]).forEach(timer => clearTimeout(timer));
     simulationTimersRef.current = {};
-    setTrackers(prev => prev.map(t => ({
-      ...t,
-      isRunning: false,
-      currentIndex: 0,
-      isWaitingToLoop: false
-    })));
+    setTrackers(prev => prev.map(t => {
+      const tier = t.batteryTier ?? inferBatteryTier(t.battery);
+      const resetBattery =
+        typeof t.batteryStart === 'number'
+          ? clampBatteryToTier(t.batteryStart, tier)
+          : createTrackerBatteryState(tier).battery;
+      return {
+        ...t,
+        isRunning: false,
+        currentIndex: 0,
+        isWaitingToLoop: false,
+        batteryTier: tier,
+        battery: resetBattery
+      };
+    }));
     addLog("Stopped and reset all trackers in group.", 'info');
   };
 
@@ -1243,7 +1357,14 @@ const App: React.FC = () => {
             bearing = calculateBearing(point.lat, point.lon, nextPoint.lat, nextPoint.lon);
           }
           
-          const battery = Math.max(10, 100 - Math.floor((tracker.currentIndex / Math.max(1, tracker.route.length)) * 40));
+          const activeTier = tracker.batteryTier ?? inferBatteryTier(tracker.battery);
+          const battery = computeNextSimulationBattery(
+            activeTier,
+            tracker.batteryStart,
+            tracker.battery,
+            tracker.currentIndex,
+            tracker.route.length
+          );
 
           let success = false;
           try {
@@ -1253,7 +1374,8 @@ const App: React.FC = () => {
               point,
               speedKmh,
               bearing,
-              battery
+              battery,
+              configRef.current.httpMethod
             );
           } catch (err: any) {
             success = false;
@@ -1266,6 +1388,7 @@ const App: React.FC = () => {
             setTrackers(prev => prev.map(t => (t.uid === key && t.isRunning) ? {
               ...t,
               battery,
+              batteryTier: activeTier,
               lastSentTime: new Date(),
               currentIndex: t.currentIndex + 1
             } : t));
@@ -1621,6 +1744,7 @@ const App: React.FC = () => {
                         setSelectedTrackerUid((prev) => (prev === tracker.uid ? null : tracker.uid))
                       }
                       onToggleRunning={() => toggleTrackerRunning(tracker.uid)}
+                      onCycleBatteryTier={() => cycleTrackerBatteryTier(tracker.uid)}
                       onToggleCollapsed={() => toggleTrackerCollapsed(tracker.uid)}
                       onStartDrawing={() => handleStartDrawing(tracker.uid)}
                       onEditSavedRoute={
@@ -1646,7 +1770,12 @@ const App: React.FC = () => {
                         selectPlaceholder: t('selectPlaceholder'),
                         savedRoutesGroupLabel: t('savedRoutesGroupLabel'),
                         tooltipTrackerSpeed: t('tooltipTrackerSpeed'),
-                        labelTrackerSpeed: t('labelTrackerSpeed')
+                        labelTrackerSpeed: t('labelTrackerSpeed'),
+                        batteryTitlePrefix: t('batteryTitlePrefix'),
+                        batteryTierHigh: t('batteryTierHigh'),
+                        batteryTierMedium: t('batteryTierMedium'),
+                        batteryTierLow: t('batteryTierLow'),
+                        batteryClickHint: t('batteryClickHint')
                       }}
                     />
                   );
@@ -1671,6 +1800,10 @@ const App: React.FC = () => {
                 serverSectionSubtitle: t('serverSectionSubtitle'),
                 labelServerUrl: t('labelServerUrl'),
                 tooltipServerUrl: t('tooltipServerUrl'),
+                labelHttpMethod: t('labelHttpMethod'),
+                tooltipHttpMethod: t('tooltipHttpMethod'),
+                httpMethodGetDesc: t('httpMethodGetDesc'),
+                httpMethodPostDesc: t('httpMethodPostDesc'),
                 btnApplyServer: t('btnApplyServer'),
                 btnCheckingServer: t('btnCheckingServer'),
                 serverUrlPendingHint: t('serverUrlPendingHint'),
@@ -1702,6 +1835,7 @@ const App: React.FC = () => {
               onEditRoute={handleEditSavedRoute}
               onRenameRoute={handleRenameSavedRoute}
               onAssignRouteToTracker={assignSavedRouteToTracker}
+              onUnassignRouteFromTracker={unassignRouteFromTracker}
               onCreateTrackerWithRoute={createTrackerWithSavedRoute}
               onDownloadRouteGpx={handleDownloadSavedRouteGpx}
               onDeleteRoute={handleDeleteSavedRoute}
@@ -1717,6 +1851,7 @@ const App: React.FC = () => {
                 routesEmptyDesc: t('routesEmptyDesc'),
                 ctxAssignToTracker: t('ctxAssignToTracker'),
                 ctxCreateTrackerWithRoute: t('ctxCreateTrackerWithRoute'),
+                ctxUnassignFromTracker: t('ctxUnassignFromTracker'),
                 ctxRightClickHint: t('ctxRightClickHint'),
                 btnEditRoute: t('btnEditRoute'),
                 btnDownloadGpx: t('btnDownloadGpx'),
@@ -1727,6 +1862,9 @@ const App: React.FC = () => {
                 shapeRoad: t('shapeRoad'),
                 shapeMixed: t('shapeMixed'),
                 shapeImported: t('shapeImported'),
+                roadProfileCar: t('roadProfileCar'),
+                roadProfileBike: t('roadProfileBike'),
+                roadProfileFoot: t('roadProfileFoot'),
                 githubOriginLabel: t('githubOriginLabel'),
                 localFileOriginLabel: t('localFileOriginLabel')
               }}

@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Check, CheckCircle2, Download, FileJson, Github, Loader2, Radio, Share2, Upload, XCircle } from 'lucide-react';
-import { SimulationConfig } from '../types';
+import { OsmAndHttpMethod, SimulationConfig } from '../types';
 import { normalizeTraccarServerUrl, TraccarSendResult } from '../services/traccarService';
-import { Button, Card, CardDescription, CardTitle, InfoHint, Input } from './ui';
+import { Button, Card, CardDescription, CardTitle, InfoHint, Input, cn } from './ui';
 
 interface ServerConfigTabProps {
   config: SimulationConfig;
@@ -18,6 +18,10 @@ interface ServerConfigTabProps {
     serverSectionSubtitle: string;
     labelServerUrl: string;
     tooltipServerUrl: string;
+    labelHttpMethod: string;
+    tooltipHttpMethod: string;
+    httpMethodGetDesc: string;
+    httpMethodPostDesc: string;
     btnApplyServer: string;
     btnCheckingServer: string;
     serverUrlPendingHint: string;
@@ -59,6 +63,7 @@ const ServerConfigTab: React.FC<ServerConfigTabProps> = ({
   const normalizedDraft = normalizeTraccarServerUrl(draftServerUrl);
   const normalizedSaved = normalizeTraccarServerUrl(config.serverUrl);
   const hasPendingChange = normalizedDraft !== normalizedSaved;
+  const activeMethod: OsmAndHttpMethod = config.httpMethod === 'POST' ? 'POST' : 'GET';
 
   const handleConfirmServer = async () => {
     if (!normalizedDraft || isApplying) return;
@@ -74,6 +79,12 @@ const ServerConfigTab: React.FC<ServerConfigTabProps> = ({
     } finally {
       setIsApplying(false);
     }
+  };
+
+  const handleSelectMethod = (method: OsmAndHttpMethod) => {
+    if (activeMethod === method) return;
+    setApplyResult(null);
+    onChangeConfig((prev) => ({ ...prev, httpMethod: method }));
   };
 
   return (
@@ -144,11 +155,50 @@ const ServerConfigTab: React.FC<ServerConfigTabProps> = ({
               )}
               <span className="truncate">
                 {applyResult.ok
-                  ? `${labels.serverConnectedPrefix} (HTTP ${applyResult.status ?? 200}) · ID: ${applyResult.deviceId}`
-                  : `${labels.serverFailedPrefix}: ${applyResult.error || `HTTP ${applyResult.status}`}`}
+                  ? `${labels.serverConnectedPrefix} (${applyResult.method ?? activeMethod} · HTTP ${applyResult.status ?? 200}) · ID: ${applyResult.deviceId}`
+                  : `${labels.serverFailedPrefix} (${applyResult.method ?? activeMethod}): ${applyResult.error || `HTTP ${applyResult.status}`}`}
               </span>
             </div>
           )}
+        </div>
+
+        {/* OsmAnd HTTP Method Switcher (GET / POST) */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <label className="flex items-center text-xs font-medium text-[#666666]">
+              {labels.labelHttpMethod}
+              <InfoHint text={labels.tooltipHttpMethod} />
+            </label>
+            <span className="text-[11px] text-[#888888] truncate">
+              {activeMethod === 'GET' ? labels.httpMethodGetDesc : labels.httpMethodPostDesc}
+            </span>
+          </div>
+
+          <div
+            role="group"
+            aria-label={labels.labelHttpMethod}
+            className="grid grid-cols-2 gap-1 p-1 rounded-md bg-[#f4f4f5] border border-[#eaeaea]"
+          >
+            {(['GET', 'POST'] as OsmAndHttpMethod[]).map((methodOption) => {
+              const isActive = activeMethod === methodOption;
+              return (
+                <button
+                  key={methodOption}
+                  type="button"
+                  aria-pressed={isActive}
+                  onClick={() => handleSelectMethod(methodOption)}
+                  className={cn(
+                    'py-1.5 px-3 rounded-[5px] text-xs font-mono font-medium transition-colors cursor-pointer whitespace-nowrap',
+                    isActive
+                      ? 'bg-white text-[#171717] shadow-xs border border-[#e4e4e7]'
+                      : 'text-[#666666] hover:text-[#171717] border border-transparent'
+                  )}
+                >
+                  {methodOption}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-3">

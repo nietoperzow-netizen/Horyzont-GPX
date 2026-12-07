@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { UI_TOKENS, cn } from './tokens';
 
 export interface ContextMenuProps {
@@ -20,17 +20,35 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   children,
   className
 }) => {
+  const menuRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     if (!open) return;
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
-    window.addEventListener('click', onClose);
-    window.addEventListener('scroll', onClose, true);
+
+    const handlePointerDown = (e: MouseEvent) => {
+      if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) {
+        return;
+      }
+      onClose();
+    };
+
+    const handleScroll = (e: Event) => {
+      if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) {
+        return;
+      }
+      onClose();
+    };
+
+    window.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('scroll', handleScroll, true);
     window.addEventListener('keydown', handleKeyDown);
     return () => {
-      window.removeEventListener('click', onClose);
-      window.removeEventListener('scroll', onClose, true);
+      window.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('scroll', handleScroll, true);
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [open, onClose]);
@@ -41,8 +59,10 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
 
   return (
     <div
+      ref={menuRef}
       style={{ top: y, left: x }}
       onClick={(e) => e.stopPropagation()}
+      onMouseDown={(e) => e.stopPropagation()}
       className={cn(
         'fixed bg-white border border-[#eaeaea] rounded-lg py-1.5 text-xs',
         !hasWidthClass && 'w-56',
@@ -56,7 +76,12 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
           {title}
         </div>
       )}
-      <div className="max-h-60 overflow-y-auto py-1">{children}</div>
+      <div
+        onWheel={(e) => e.stopPropagation()}
+        className="max-h-60 overflow-y-auto overscroll-contain py-1"
+      >
+        {children}
+      </div>
     </div>
   );
 };
