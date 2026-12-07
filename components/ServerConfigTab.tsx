@@ -1,11 +1,14 @@
-import React from 'react';
-import { Download, FileJson, Github, Radio, Share2, Upload } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Check, CheckCircle2, Download, FileJson, Github, Loader2, Radio, Share2, Upload, XCircle } from 'lucide-react';
 import { SimulationConfig } from '../types';
+import { normalizeTraccarServerUrl, TraccarSendResult } from '../services/traccarService';
 import { Button, Card, CardDescription, CardTitle, InfoHint, Input } from './ui';
 
 interface ServerConfigTabProps {
   config: SimulationConfig;
+  activeTestDeviceId: string;
   onChangeConfig: (updater: (prev: SimulationConfig) => SimulationConfig) => void;
+  onApplyServerUrl: (serverUrl: string) => Promise<TraccarSendResult>;
   onShareConfig: () => void;
   onToggleTestMode: () => void;
   onExportSettings: () => void;
@@ -15,6 +18,11 @@ interface ServerConfigTabProps {
     serverSectionSubtitle: string;
     labelServerUrl: string;
     tooltipServerUrl: string;
+    btnApplyServer: string;
+    btnCheckingServer: string;
+    serverUrlPendingHint: string;
+    serverConnectedPrefix: string;
+    serverFailedPrefix: string;
     labelInterval: string;
     tooltipInterval: string;
     labelSpeed: string;
@@ -31,13 +39,43 @@ interface ServerConfigTabProps {
 
 const ServerConfigTab: React.FC<ServerConfigTabProps> = ({
   config,
+  activeTestDeviceId,
   onChangeConfig,
+  onApplyServerUrl,
   onShareConfig,
   onToggleTestMode,
   onExportSettings,
   onImportSettings,
   labels
 }) => {
+  const [draftServerUrl, setDraftServerUrl] = useState(config.serverUrl);
+  const [isApplying, setIsApplying] = useState(false);
+  const [applyResult, setApplyResult] = useState<(TraccarSendResult & { testedUrl: string; deviceId: string }) | null>(null);
+
+  useEffect(() => {
+    setDraftServerUrl(config.serverUrl);
+  }, [config.serverUrl]);
+
+  const normalizedDraft = normalizeTraccarServerUrl(draftServerUrl);
+  const normalizedSaved = normalizeTraccarServerUrl(config.serverUrl);
+  const hasPendingChange = normalizedDraft !== normalizedSaved;
+
+  const handleConfirmServer = async () => {
+    if (!normalizedDraft || isApplying) return;
+    setIsApplying(true);
+    setApplyResult(null);
+    try {
+      const result = await onApplyServerUrl(normalizedDraft);
+      setApplyResult({
+        ...result,
+        testedUrl: normalizedDraft,
+        deviceId: activeTestDeviceId
+      });
+    } finally {
+      setIsApplying(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <Card className="p-4 space-y-4">
@@ -46,22 +84,71 @@ const ServerConfigTab: React.FC<ServerConfigTabProps> = ({
           <CardDescription className="mt-0.5">{labels.serverSectionSubtitle}</CardDescription>
         </div>
 
-        <div>
-          <label className="flex items-center text-xs font-medium text-[#666666] mb-1.5">
+        <div className="space-y-1.5">
+          <label className="flex items-center text-xs font-medium text-[#666666]">
             {labels.labelServerUrl}
             <InfoHint text={labels.tooltipServerUrl} />
           </label>
-          <Input
-            type="text"
-            inputSize="md"
-            mono
-            placeholder="http://srv47.mikr.us:40255"
-            value={config.serverUrl}
-            onChange={(e) => onChangeConfig((prev) => ({ ...prev, serverUrl: e.target.value }))}
-            onBlur={(e) =>
-              onChangeConfig((prev) => ({ ...prev, serverUrl: e.target.value.trim() }))
-            }
-          />
+          <div className="flex items-center gap-2">
+            <Input
+              type="text"
+              inputSize="md"
+              mono
+              placeholder="http://srv47.mikr.us:40255"
+              value={draftServerUrl}
+              onChange={(e) => {
+                setDraftServerUrl(e.target.value);
+                if (applyResult) setApplyResult(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleConfirmServer();
+                }
+              }}
+              className="flex-1 min-w-0"
+            />
+            <Button
+              type="button"
+              variant={hasPendingChange ? 'primary' : 'secondary'}
+              size="md"
+              onClick={handleConfirmServer}
+              disabled={!normalizedDraft || isApplying}
+              className="shrink-0"
+            >
+              {isApplying ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Check className="w-3.5 h-3.5" />
+              )}
+              <span>{isApplying ? labels.btnCheckingServer : labels.btnApplyServer}</span>
+            </Button>
+          </div>
+
+          {hasPendingChange && !isApplying && (
+            <p className="text-[11px] text-[#d97706] leading-snug">
+              {labels.serverUrlPendingHint}
+            </p>
+          )}
+
+          {applyResult && !hasPendingChange && (
+            <div
+              className={`flex items-center gap-1.5 text-[11px] leading-snug ${
+                applyResult.ok ? 'text-[#059669]' : 'text-[#ef4444]'
+              }`}
+            >
+              {applyResult.ok ? (
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <XCircle className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="truncate">
+                {applyResult.ok
+                  ? `${labels.serverConnectedPrefix} (HTTP ${applyResult.status ?? 200}) · ID: ${applyResult.deviceId}`
+                  : `${labels.serverFailedPrefix}: ${applyResult.error || `HTTP ${applyResult.status}`}`}
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-2 gap-3">

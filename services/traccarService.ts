@@ -1,18 +1,60 @@
 import { Waypoint } from "../types";
 
-export const testConnection = async (serverUrl: string): Promise<boolean> => {
+export interface TraccarSendResult {
+  ok: boolean;
+  status?: number;
+  error?: string;
+}
+
+export const normalizeTraccarServerUrl = (serverUrl: string): string => {
+  const trimmed = serverUrl.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed) || trimmed.includes('://')) {
+    return trimmed;
+  }
+  return `http://${trimmed}`;
+};
+
+export const testConnection = async (
+  serverUrl: string,
+  deviceId: string = 'device_01'
+): Promise<TraccarSendResult> => {
+  const cleanUrl = normalizeTraccarServerUrl(serverUrl);
+  const timestamp = Math.floor(Date.now() / 1000);
+
   try {
-    await sendLocationUpdate(
-      serverUrl,
-      'connection_probe',
-      { lat: 52.2297, lon: 21.0122, ele: 100 },
-      0,
-      0,
-      100
-    );
-    return true;
-  } catch {
-    return false;
+    const response = await fetch('/api/traccar/send', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        serverUrl: cleanUrl,
+        deviceId: deviceId.trim() || 'device_01',
+        lat: 54.607866,
+        lon: 18.032646,
+        timestamp,
+        speed: 0,
+        bearing: 0,
+        altitude: 75,
+        batt: 100
+      })
+    });
+
+    const payload = await response.json().catch(() => null);
+    if (response.ok && payload?.ok) {
+      return { ok: true, status: payload.status ?? 200 };
+    }
+    return {
+      ok: false,
+      status: payload?.status ?? response.status,
+      error: payload?.error || `HTTP ${response.status}`
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: err?.message || 'Błąd połączenia sieciowego'
+    };
   }
 };
 
@@ -24,7 +66,7 @@ export const sendLocationUpdate = async (
   bearing: number = 0,
   battery: number = 100
 ): Promise<boolean> => {
-  const cleanUrl = serverUrl.trim().replace(/\/+$/, '');
+  const cleanUrl = normalizeTraccarServerUrl(serverUrl);
   const timestamp = Math.floor(Date.now() / 1000);
 
   const response = await fetch('/api/traccar/send', {

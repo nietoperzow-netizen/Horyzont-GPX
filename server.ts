@@ -179,7 +179,7 @@ async function startServer() {
       const targetEndpoint = `${parsedUrl.origin}${cleanPath}/?${params.toString()}`;
 
       const upstreamRes = await fetch(targetEndpoint, {
-        method: 'GET',
+        method: 'POST',
         redirect: 'manual',
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
       });

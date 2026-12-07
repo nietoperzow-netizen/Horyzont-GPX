@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { Waypoint, SimulationConfig, LogEntry, TrackerInstance, ExportedSettings, DrawingTool, DrawingSegment, RoadProfile, SavedRoute } from './types';
 import { DEFAULT_CONFIG, DIAGNOSTIC_POINTS } from './constants';
-import { sendLocationUpdate, calculateBearing } from './services/traccarService';
+import { sendLocationUpdate, testConnection, normalizeTraccarServerUrl, calculateBearing } from './services/traccarService';
 import {
   calculateRouteDistanceKm,
   cloneDrawingSegments,
@@ -348,6 +348,14 @@ const App: React.FC = () => {
     }, ...prev].slice(0, 100)); 
   }, []);
 
+  const activeTestDeviceId = useMemo(() => {
+    const selected = selectedTrackerUid ? trackers.find((t) => t.uid === selectedTrackerUid) : null;
+    return selected?.id || trackers[0]?.id || config.deviceId;
+  }, [selectedTrackerUid, trackers, config.deviceId]);
+
+  const activeTestDeviceIdRef = useRef(activeTestDeviceId);
+  activeTestDeviceIdRef.current = activeTestDeviceId;
+
   // Diagnostic Test Logic
   useEffect(() => {
     if (!testModeActive) {
@@ -358,21 +366,22 @@ const App: React.FC = () => {
     let diagIndex = 0;
     const runDiagnosticStep = async () => {
       const point = DIAGNOSTIC_POINTS[diagIndex];
-      addLog(`[TEST] Sending: ${point.time}...`, 'info');
+      const testId = activeTestDeviceIdRef.current;
+      addLog(`[TEST] Sending (${testId}): ${point.time}...`, 'info');
       
       try {
         const success = await sendLocationUpdate(
           configRef.current.serverUrl,
-          configRef.current.deviceId,
+          testId,
           point,
           100, 0, 100
         );
 
         if (success) {
-          addLog(`[TEST] Sent ${point.time} → ${configRef.current.serverUrl}`, 'success');
+          addLog(`[TEST] Sent ${point.time} (${testId}) → ${configRef.current.serverUrl}`, 'success');
         }
       } catch (err: any) {
-        addLog(`[TEST Error] ${err?.message || 'Network error'}`, 'error');
+        addLog(`[TEST Error] (${testId}) ${err?.message || 'Network error'}`, 'error');
       }
 
       diagIndex = (diagIndex + 1) % DIAGNOSTIC_POINTS.length;
@@ -388,6 +397,26 @@ const App: React.FC = () => {
   const handleToggleTestMode = () => {
     setTestModeActive(prev => !prev);
     addLog(testModeActive ? "Diagnostic Mode stopped." : "Starting Diagnostic Burst Mode...", 'info');
+  };
+
+  const handleApplyServerUrl = async (rawUrl: string) => {
+    const normalized = normalizeTraccarServerUrl(rawUrl);
+    if (!normalized) {
+      return { ok: false, error: 'Adres serwera nie może być pusty.' };
+    }
+    const nextConfig = { ...configRef.current, serverUrl: normalized };
+    configRef.current = nextConfig;
+    setConfig(nextConfig);
+
+    const testId = activeTestDeviceIdRef.current;
+    addLog(`[SERWER] Zatwierdzono adres ${normalized} (test ID: ${testId})...`, 'info');
+    const result = await testConnection(normalized, testId);
+    if (result.ok) {
+      addLog(`[SERWER] Połączono z ${normalized} (HTTP ${result.status ?? 200}, ID: ${testId}).`, 'success');
+    } else {
+      addLog(`[SERWER] Błąd dla ${normalized} (ID: ${testId}): ${result.error || `HTTP ${result.status}`}`, 'error');
+    }
+    return result;
   };
 
   const handleShareConfig = () => {
@@ -1400,7 +1429,7 @@ const App: React.FC = () => {
             <span className="whitespace-nowrap">{t('diagActiveTitle')}</span>
             <span className="text-[#888888]">·</span>
             <span className="font-mono text-[11px] text-zinc-300 truncate">
-              {config.serverUrl} ({config.deviceId})
+              {config.serverUrl} ({activeTestDeviceId})
             </span>
           </div>
           <Button
@@ -1630,7 +1659,9 @@ const App: React.FC = () => {
           {activeTab === 'config' && (
             <ServerConfigTab
               config={config}
+              activeTestDeviceId={activeTestDeviceId}
               onChangeConfig={setConfig}
+              onApplyServerUrl={handleApplyServerUrl}
               onShareConfig={handleShareConfig}
               onToggleTestMode={handleToggleTestMode}
               onExportSettings={handleExportSettings}
@@ -1640,6 +1671,11 @@ const App: React.FC = () => {
                 serverSectionSubtitle: t('serverSectionSubtitle'),
                 labelServerUrl: t('labelServerUrl'),
                 tooltipServerUrl: t('tooltipServerUrl'),
+                btnApplyServer: t('btnApplyServer'),
+                btnCheckingServer: t('btnCheckingServer'),
+                serverUrlPendingHint: t('serverUrlPendingHint'),
+                serverConnectedPrefix: t('serverConnectedPrefix'),
+                serverFailedPrefix: t('serverFailedPrefix'),
                 labelInterval: t('labelInterval'),
                 tooltipInterval: t('tooltipInterval'),
                 labelSpeed: t('labelSpeed'),
