@@ -105,7 +105,7 @@ const ServerConfigTab: React.FC<ServerConfigTabProps> = ({
               type="text"
               inputSize="md"
               mono
-              placeholder="http://srv47.mikr.us:40255"
+              placeholder="http://example.com:5055"
               value={draftServerUrl}
               onChange={(e) => {
                 setDraftServerUrl(e.target.value);

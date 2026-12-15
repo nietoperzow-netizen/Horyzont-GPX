@@ -1,7 +1,7 @@
 import { SimulationConfig, Waypoint } from "./types";
 
 export const DEFAULT_CONFIG: SimulationConfig = {
-  serverUrl: 'http://srv47.mikr.us:40255',
+  serverUrl: '',
   httpMethod: 'GET',
   deviceId: '123456789',
   interval: 2000,

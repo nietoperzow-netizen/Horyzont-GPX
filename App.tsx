@@ -109,6 +109,13 @@ const App: React.FC = () => {
     const saved = localStorage.getItem('traccar_sim_config');
     const savedConfig = saved ? JSON.parse(saved) : {};
     const initialConfig = { ...DEFAULT_CONFIG, ...savedConfig };
+    const clearedLegacyDefault = localStorage.getItem('traccar_sim_default_server_cleared') === '1';
+    if (!clearedLegacyDefault) {
+      if (initialConfig.serverUrl === 'http://srv47.mikr.us:40255') {
+        initialConfig.serverUrl = '';
+      }
+      localStorage.setItem('traccar_sim_default_server_cleared', '1');
+    }
     if (!initialConfig.serverUrl || initialConfig.serverUrl === 'http://demo.traccar.org:5055') {
       initialConfig.serverUrl = DEFAULT_CONFIG.serverUrl;
     }
@@ -1963,6 +1970,7 @@ const App: React.FC = () => {
                 onSelectTracker={(uid) => setSelectedTrackerUid((prev) => (prev === uid ? null : uid))}
                 isDrawingMode={isDrawingMode}
                 drawingTool={drawingTool}
+                onSelectDrawingTool={handleSelectDrawingTool}
                 roadProfile={roadProfile}
                 drawingSegments={drawingSegments}
                 drawingSpacingMeters={drawingSpacingMeters}
@@ -2059,6 +2067,8 @@ const App: React.FC = () => {
               <span className="text-[#d1d1d6]">·</span>
               <Hand className="w-3.5 h-3.5 text-[#0070f3] shrink-0" />
               <span><strong className="font-semibold text-[#171717]">PPM</strong> przesuwa mapę</span>
+              <span className="text-[#d1d1d6]">·</span>
+              <span><strong className="font-semibold text-[#171717]">Esc / PPM</strong> przerywa</span>
             </>
           ) : (
             <>
